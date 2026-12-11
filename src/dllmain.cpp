@@ -8532,9 +8532,15 @@ struct PatchFixUi
     DWORD   readTick;
     wchar_t ini[MAX_PATH];
     bool    shake, cinematic, relayout;
+    // [Hooks] of TR.2013.PatchFix.ini: a hook switched off there ignores its setting
+    bool    hkShake, hkCinematic, hkFov, hkLimiter, hkRelayout;
     float   fov;
     int     cap;
     bool    writeFailed;
+    // v1.4.7-beta4: files in the game folder (checked while PatchFix is not loaded)
+    bool    asiFile;          // TR.2013.PatchFix.asi in the game folder or its plugins / scripts folder
+    char    loaderName[16];   // ASI loader file found in the game folder ("" = none)
+    bool    loaderLoaded;     // that loader file is loaded from the game folder
 };
 static PatchFixUi g_pf = {};
 
@@ -8555,6 +8561,11 @@ static float PfFloat(const wchar_t* sec, const wchar_t* key, float def)
 [[maybe_unused]] static void PfRead() // not called in menu_preview.exe
 {
     g_pf.relayout  = PfBool(L"UI", L"RelayoutEveryFrame", true);
+    g_pf.hkShake     = PfBool(L"Hooks", L"CameraShake", true);
+    g_pf.hkCinematic = PfBool(L"Hooks", L"CinematicAspect", true);
+    g_pf.hkFov       = PfBool(L"Hooks", L"FovScale", true);
+    g_pf.hkLimiter   = PfBool(L"Hooks", L"FrameLimiter", true);
+    g_pf.hkRelayout  = PfBool(L"Hooks", L"MovieRelayout", true);
     g_pf.shake     = PfBool(L"Camera", L"DisableShake", false);
     g_pf.cinematic = PfBool(L"Camera", L"ClampCinematicAspect", true);
     g_pf.fov       = Min(Max(PfFloat(L"Camera", L"FovMultiplier", 1.0f), 0.5f), 2.0f);
@@ -8580,6 +8591,7 @@ static void PfDetect()
     {
         g_pf.mod = GetModuleHandleW(nullptr);
         g_pf.relayout = true;
+        g_pf.hkShake = g_pf.hkCinematic = g_pf.hkFov = g_pf.hkLimiter = g_pf.hkRelayout = true;
         g_pf.shake = true;
         g_pf.cinematic = true;
         g_pf.fov = 1.15f;
@@ -8617,12 +8629,85 @@ static void PfDetect()
 #endif
 }
 
+// Not loaded: look for PatchFix and an ASI loader in the game folder, so the tab
+// can say why it is not running. Only while the tab is open (every 2 s).
+static void PfScanFolder()
+{
+    g_pf.asiFile = false;
+    g_pf.loaderName[0] = 0;
+    g_pf.loaderLoaded = false;
+    wchar_t dir[MAX_PATH] = {};
+    DWORD n = GetModuleFileNameW(nullptr, dir, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH)
+        return;
+    wchar_t* slash = wcsrchr(dir, L'\\');
+    if (!slash)
+        return;
+    slash[1] = 0;
+    static const wchar_t* const kSub[] = { L"", L"plugins\\", L"scripts\\" };
+    for (const wchar_t* sub : kSub)
+    {
+        wchar_t path[MAX_PATH + 64] = {};
+        _snwprintf_s(path, _countof(path), _TRUNCATE, L"%s%sTR.2013.PatchFix.asi", dir, sub);
+        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
+            g_pf.asiFile = true;
+    }
+    static const char* const kLoaders[] = { "version.dll", "wininet.dll", "dinput8.dll", "winmm.dll", "winhttp.dll" };
+    for (const char* ln : kLoaders)
+    {
+        wchar_t wl[32] = {};
+        MultiByteToWideChar(CP_ACP, 0, ln, -1, wl, 32);
+        wchar_t path[MAX_PATH + 64] = {};
+        _snwprintf_s(path, _countof(path), _TRUNCATE, L"%s%s", dir, wl);
+        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+            continue;
+        strcpy_s(g_pf.loaderName, ln);
+        HMODULE m = GetModuleHandleW(wl);
+        wchar_t mp[MAX_PATH] = {};
+        if (m && GetModuleFileNameW(m, mp, MAX_PATH) && _wcsicmp(mp, path) == 0)
+            g_pf.loaderLoaded = true;
+        break;
+    }
+}
+
 static void MenuTabPatchFix(float s)
 {
     PfDetect();
     if (!g_pf.mod)
     {
+        static DWORD s_scanTick = 0;
+        const DWORD now = GetTickCount();
+        if (!s_scanTick || now - s_scanTick >= 2000u)
+        {
+            PfScanFolder();
+            s_scanTick = now;
+        }
         TrSectionHeader("PATCHFIX");
+        if (g_pf.asiFile)
+        {
+            TrStatus(false, "PatchFix is in the game folder but not running.");
+            ImGui::Spacing();
+            if (!g_pf.loaderName[0])
+            {
+                ImGui::TextDisabled("No ASI loader found. Put the x86 Ultimate ASI");
+                ImGui::TextDisabled("Loader into the game folder as wininet.dll");
+                ImGui::TextDisabled("(or version.dll) and restart the game.");
+            }
+            else if (!g_pf.loaderLoaded)
+            {
+                ImGui::TextDisabled("The ASI loader (%s) was not loaded by the game.", g_pf.loaderName);
+                ImGui::TextDisabled("Windows loads version.dll / winmm.dll from System32");
+                ImGui::TextDisabled("for this game on some systems. Rename the loader");
+                ImGui::TextDisabled("to wininet.dll and restart the game.");
+            }
+            else
+            {
+                ImGui::TextDisabled("The ASI loader (%s) is running, but it did not", g_pf.loaderName);
+                ImGui::TextDisabled("load TR.2013.PatchFix.asi. Check that it is the");
+                ImGui::TextDisabled("x86 build and see PatchFix's own log.");
+            }
+            return;
+        }
         TrStatus(false, "PatchFix by PlayDay is not installed.");
         ImGui::Spacing();
         ImGui::TextDisabled("It adds camera shake, field of view, ultrawide");
@@ -8641,13 +8726,18 @@ static void MenuTabPatchFix(float s)
     ImGui::TextDisabled("Changes are saved to its ini and apply at once.");
     ImGui::Spacing();
     TrSectionHeader("CAMERA");
+    ImGui::BeginDisabled(!g_pf.hkShake);
     if (ImGui::Checkbox("Disable camera shake", &g_pf.shake))
         PfWrite(L"Camera", L"DisableShake", g_pf.shake ? L"true" : L"false");
     ImGui::SetItemTooltip("Removes the gameplay camera shake. Cutscenes keep theirs.");
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(!g_pf.hkCinematic);
     if (ImGui::Checkbox("Ultrawide cutscenes (Hor+)", &g_pf.cinematic))
         PfWrite(L"Camera", L"ClampCinematicAspect", g_pf.cinematic ? L"true" : L"false");
     ImGui::SetItemTooltip("Keeps in-engine cutscenes uncropped on displays wider than 16:9.");
+    ImGui::EndDisabled();
     ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
+    ImGui::BeginDisabled(!g_pf.hkFov);
     ImGui::SliderFloat("Field of view", &g_pf.fov, 0.8f, 1.5f, "%.2fx");
     if (ImGui::IsItemDeactivatedAfterEdit())
     {
@@ -8655,8 +8745,10 @@ static void MenuTabPatchFix(float s)
         PfWrite(L"Camera", L"FovMultiplier", buf);
     }
     ImGui::SetItemTooltip("Gameplay cameras only. 1.00x = original.");
+    ImGui::EndDisabled();
     ImGui::Spacing();
     TrSectionHeader("FRAME CAP");
+    ImGui::BeginDisabled(!g_pf.hkLimiter);
     ImGui::SliderInt("PatchFix cap", &g_pf.cap, 0, 240, g_pf.cap == 0 ? "off" : "%d FPS");
     if (ImGui::IsItemDeactivatedAfterEdit())
     {
@@ -8666,15 +8758,24 @@ static void MenuTabPatchFix(float s)
         PfWrite(L"FPS", L"FrameCap", buf);
     }
     ImGui::SetItemTooltip("60 avoids the Endurance boss QTE freeze at high frame rates.");
+    ImGui::EndDisabled();
     ImGui::PopItemWidth();
     if (g_pf.cap > 0 && g_cfg.fpsLimit > 0)
         ImGui::TextColored(MenuWarnColor(), "Two frame limiters are active - use only one.");
     ImGui::Spacing();
     TrSectionHeader("HUD");
+    ImGui::BeginDisabled(!g_pf.hkRelayout);
     if (ImGui::Checkbox("Per-frame HUD layout (PatchFix)", &g_pf.relayout))
         PfWrite(L"UI", L"RelayoutEveryFrame", g_pf.relayout ? L"true" : L"false");
     ImGui::SetItemTooltip("The same fix as the HUD tab. HUD Fix+ leaves it to PatchFix\n"
                           "while PatchFix is installed.");
+    ImGui::EndDisabled();
+    if (!g_pf.hkShake || !g_pf.hkCinematic || !g_pf.hkFov || !g_pf.hkLimiter || !g_pf.hkRelayout)
+    {
+        ImGui::Spacing();
+        ImGui::TextDisabled("Greyed out: switched off under [Hooks] in");
+        ImGui::TextDisabled("TR.2013.PatchFix.ini (applies after a game restart).");
+    }
     if (g_pf.writeFailed)
         ImGui::TextColored(MenuWarnColor(), "Could not write TR.2013.PatchFix.ini.");
     (void)s;
