@@ -12,8 +12,8 @@
 //
 //  This file includes dllmain.cpp as a whole with TRHF_MENU_PREVIEW defined, so
 //  every static of the overlay is reachable. The only TRHF_MENU_PREVIEW blocks in
-//  dllmain.cpp are: a virtual clock in QpcNow() (fake frame times) and a forced
-//  tab selection (g_previewTab). Without the define, dllmain.cpp is unchanged.
+//  dllmain.cpp are: a virtual clock in QpcNow() (fake frame times), a forced
+//  tab selection (g_previewTab) and sample PatchFix values in PfDetect. Without the define, dllmain.cpp is unchanged.
 //
 //  No hooks are installed, no log is written, DllMain never runs (EXE). The
 //  init the menu needs (critical sections, paths, ini) is done in wmain.
@@ -457,6 +457,8 @@ int wmain(int argc, wchar_t** argv)
     g_cfg.showFpsOverlay = false; // menu captures: menu only
     g_cfg.perfTestHotkey = 0;     // no diagnostic lines in the FPS overlay
     g_cfg.benchHotkey    = 0;
+    g_relayoutState = 1;          // v1.4.7-beta4 showcase: per-frame HUD layout active
+    g_relayoutOn    = 1;
     g_fixInfra   = g_cfg.enableFix != 0 || g_cfg.menuHotkey != 0;
     g_rearmOn    = g_cfg.rearmDrawHooks != 0 && g_fixInfra;
     g_fixRuntime = g_cfg.enableFix ? 1 : 0;

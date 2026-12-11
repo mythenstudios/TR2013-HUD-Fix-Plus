@@ -15,22 +15,25 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FONTS = os.path.join(HERE, "fonts")
 BG = (30, 32, 28)
 ACC = (158, 28, 58)
-W, H = 1280, 800
-MENU_BOX = (53, 53, 53 + 626, 53 + 741)   # menu union rectangle printed by menu_preview.exe
+W, H = 1340, 1000
+MENU_BOX = (53, 53, 53 + 666, 53 + 919)   # menu union rectangle printed by menu_preview.exe
 
 TABS = [
-    ("01_fix", "FIX", "Choose which HUD bugs get fixed",
-     ["Notifications back on screen", "Prompt and popup position", "Black stain: Move / Hide / Off",
-      "Salvage counter back top-right"]),
-    ("02_performance", "PERFORMANCE", "FPS limiter and live frame times",
-     ["FPS limit and FPS overlay", "Frame time graph and 1% low", "Address space bar",
+    ("01_hud", "HUD", "Fixes the cause of the HUD bug",
+     ["The game lays out the HUD every frame again", "As in build 743, at any resolution",
+      "Fallback correction for unknown builds", "F9 turns it off and on"]),
+    ("02_performance", "FPS", "FPS limiter and live frame times",
+     ["FPS limit and FPS overlay", "Frame time graph, also in the overlay", "Address space bar",
       "Low-memory warning"]),
     ("03_display", "DISPLAY", "Display options",
      ["Borderless window (experimental)", "Flip model and tearing", "Applied after a game restart"]),
-    ("04_hotkeys", "HOTKEYS", "Every key can be rebound",
+    ("04_patchfix", "PATCHFIX", "Settings of PatchFix by PlayDay",
+     ["Shown when PatchFix is installed", "Camera shake, field of view", "Ultrawide cutscenes, frame cap",
+      "Written to its ini, apply at once"]),
+    ("05_hotkeys", "KEYS", "Every key can be rebound",
      ["Menu, fix toggle, FPS overlay", "Change / Clear in the menu", "Or key names in tr_hud_fix.ini"]),
-    ("05_info", "INFO", "Live statistics",
-     ["Corrected HUD draws per second", "Address space of the game", "Gameplay / menu detection"]),
+    ("06_info", "INFO", "Version and system",
+     ["How the fix was loaded", "HUD layout status", "Address space of the game"]),
 ]
 KEYS = [("INSERT", "open / close menu"), ("F9", "fix on / off"), ("ESC", "close menu")]
 
@@ -60,7 +63,7 @@ def frame(menu_img, tab_idx):
     im = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(im)
     im.paste(menu_img, (40, (H - menu_img.height) // 2))
-    x0 = 720
+    x0 = 760
     w, h = strip(d, x0, 52, "TR2013 HUD FIX+", F_TITLE)
     d.rectangle([x0 - 8, 52, x0 - 3, 52 + h], fill=ACC)
     strip(d, x0, 52 + h + 8, "[SETTINGS OVERLAY]", F_SMALL, fg=ACC)
@@ -81,12 +84,12 @@ def frame(menu_img, tab_idx):
         d.text((x0 + 20, by), bl, font=F_BODY, fill=(215, 217, 210))
         by += 40
     # key legend
-    ky = 600
+    ky = 700
     for k, desc in KEYS:
         kw, kh = strip(d, x0, ky, k, F_KEY, padx=12, pady=5)
         d.text((x0 + max(kw, 105) + 16, ky + kh / 2), desc, font=F_BODY, fill=(215, 217, 210), anchor="lm")
         ky += kh + 12
-    d.text((x0, ky + 6), "Keys can be changed in the HOTKEYS tab.", font=F_SMALL, fill=(150, 152, 146))
+    d.text((x0, ky + 6), "Keys can be changed in the KEYS tab.", font=F_SMALL, fill=(150, 152, 146))
     d.text((W - 30, H - 22), "Real in-game menu, rendered by the mod's own code. Values are sample data.",
            font=F_SMALL, fill=(110, 112, 106), anchor="rs")
     return im

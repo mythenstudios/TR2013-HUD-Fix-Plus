@@ -8552,7 +8552,7 @@ static float PfFloat(const wchar_t* sec, const wchar_t* key, float def)
     return v[0] ? static_cast<float>(_wtof(v)) : def;
 }
 
-static void PfRead()
+[[maybe_unused]] static void PfRead() // not called in menu_preview.exe
 {
     g_pf.relayout  = PfBool(L"UI", L"RelayoutEveryFrame", true);
     g_pf.shake     = PfBool(L"Camera", L"DisableShake", false);
@@ -8574,6 +8574,20 @@ static void PfWrite(const wchar_t* sec, const wchar_t* key, const wchar_t* val)
 
 static void PfDetect()
 {
+#ifdef TRHF_MENU_PREVIEW
+    // menu_preview.exe: show the PatchFix controls with sample values (no module, no file access).
+    if (!g_pf.mod)
+    {
+        g_pf.mod = GetModuleHandleW(nullptr);
+        g_pf.relayout = true;
+        g_pf.shake = true;
+        g_pf.cinematic = true;
+        g_pf.fov = 1.15f;
+        g_pf.cap = 0;
+        g_pf.readTick = 1;
+        wcscpy_s(g_pf.ini, L"NUL");
+    }
+#else
     const DWORD now = GetTickCount();
     if (g_pf.detectTick && now - g_pf.detectTick < 2000u)
         return;
@@ -8600,6 +8614,7 @@ static void PfDetect()
         PfRead();
         g_pf.readTick = now;
     }
+#endif
 }
 
 static void MenuTabPatchFix(float s)
