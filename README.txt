@@ -35,9 +35,12 @@ What it fixes (current game build, Steam and Epic):
 
 How it works:
   Fixes are applied during gameplay only; menus are never modified.
-  The fix only changes how a few HUD elements are drawn (DirectX 11 graphics
-  data). TombRaider.exe, steam_api.dll and EOSSDK-Win32-Shipping.dll are never
-  modified. No game files are patched.
+  Since 1.4.7-beta4 the fix removes the root cause: one byte of TombRaider.exe
+  code is changed in memory so the game lays out the HUD every frame again,
+  as in build 743 (found by PlayDay, PatchFix). RelayoutEveryFrame=0 in
+  tr_hud_fix.ini turns it off. No file is changed on disk; steam_api.dll and
+  EOSSDK-Win32-Shipping.dll are not touched. Older versions only changed how
+  a few HUD elements are drawn (DirectX 11 graphics data).
 
 Install:
   1. Open the game folder (the folder containing TombRaider.exe).
@@ -103,8 +106,10 @@ Using it together with DXVK, ReShade or another d3d11.dll:
     DXVK) and then copy this d3d11.dll into the folder. It is loaded
     automatically ("chain loading"). You can also set ProxyDll=<file name> in
     tr_hud_fix.ini.
-  - ASI loaders (version.dll / winmm.dll / dinput8.dll) do not work with this
-    game: it loads those DLLs from the Windows folder. Use d3d11.dll.
+  - ASI loader (1.4.7-beta4): rename d3d11.dll to TR_HUD_Fix.asi and use the
+    x86 Ultimate ASI Loader as version.dll. If the menu does not open, rename
+    the loader to wininet.dll: on some systems Windows loads version.dll and
+    winmm.dll for TombRaider.exe from System32 first (compatibility fixes).
 
 Compatibility:
   Tested:            Steam version; 16:9 (2560x1440, 1920x1080, 1280x720),
@@ -195,9 +200,13 @@ Was behoben wird (aktueller Spiel-Build, Steam und Epic):
 
 Funktionsweise:
   Korrekturen wirken nur im Spiel; Menues werden nie veraendert.
-  Der Fix aendert nur, wie einige HUD-Elemente gezeichnet werden (DirectX-11-
-  Grafikdaten). TombRaider.exe, steam_api.dll und EOSSDK-Win32-Shipping.dll
-  werden nie veraendert. Es werden keine Spieldateien gepatcht.
+  Seit 1.4.7-beta4 behebt der Fix die Ursache: ein Byte im Code von
+  TombRaider.exe wird im Speicher geaendert, damit das Spiel das HUD wieder
+  jeden Frame anordnet wie Build 743 (gefunden von PlayDay, PatchFix).
+  RelayoutEveryFrame=0 in tr_hud_fix.ini schaltet das ab. Keine Datei wird auf
+  der Platte veraendert; steam_api.dll und EOSSDK-Win32-Shipping.dll werden
+  nicht angefasst. Aeltere Versionen aenderten nur, wie einige HUD-Elemente
+  gezeichnet werden (DirectX-11-Grafikdaten).
 
 Installation:
   1. Spielordner oeffnen (der Ordner mit TombRaider.exe).
@@ -265,9 +274,11 @@ Zusammen mit DXVK, ReShade oder einer anderen d3d11.dll:
     dxvk_d3d11.dll moeglich) und dann diese d3d11.dll in den Ordner kopieren.
     Sie wird automatisch nachgeladen ("Chain-Loading"). Alternativ
     ProxyDll=<Dateiname> in tr_hud_fix.ini setzen.
-  - ASI-Loader (version.dll / winmm.dll / dinput8.dll) funktionieren bei
-    diesem Spiel nicht: es laedt diese DLLs aus dem Windows-Ordner. Bitte
-    d3d11.dll verwenden.
+  - ASI-Loader (1.4.7-beta4): d3d11.dll in TR_HUD_Fix.asi umbenennen und den
+    x86 Ultimate ASI Loader als version.dll verwenden. Oeffnet sich das Menue
+    nicht, den Loader in wininet.dll umbenennen: auf manchen Systemen laedt
+    Windows fuer TombRaider.exe version.dll und winmm.dll vorab aus System32
+    (Kompatibilitaetsfixes).
 
 Kompatibilitaet:
   Getestet:          Steam-Version; 16:9 (2560x1440, 1920x1080, 1280x720),

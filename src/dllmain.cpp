@@ -36,6 +36,16 @@
 //      address-space walk from the Present hook (max. 64 VirtualQuery calls
 //      per frame, a new pass every 10 s), an ImGui toast when the 32-bit
 //      address space runs low (only if the overlay is already initialised).
+//    * v1.4.7-beta4: root cause fix - per-frame HUD relayout as in build 743:
+//      one byte of TombRaider.exe code in memory (jge -> jo at the patch-829
+//      layout gate; found by PlayDay, PatchFix, MIT). The matrix rules are the
+//      fallback when the gate is not found; PatchFix is detected and left alone.
+//    * v1.4.7-beta3: [INV] rest - final on-screen position of each HUD element
+//      (anchor drawn 60 times unchanged), logging only.
+//    * v1.4.7-beta2: ReShade/wrapper fix - a read-only context table shared by
+//      several contexts no longer drops the own CB when another context
+//      (e.g. the EOS overlay's device) registers on it; the CB is only used on
+//      the context it was created for. A failed Map of the own CB is logged.
 //    * v1.4.7-test3: [G2] notes time-throttled (1 / 2 s, max. 300).
 //    * v1.4.7-test2: [G2] notes only with a 3D scene, 100-unit buckets; G2
 //      watchdog is a repeated note (main menu also counts).
@@ -48,9 +58,12 @@
 //      watchdog, [STAT] 10 s counters, crash report with code bytes, stack
 //      scan and module versions.
 //
-//  Multiplayer rule: this code NEVER touches code or data of TombRaider.exe,
-//  steam_api.dll or EOSSDK-Win32-Shipping.dll (no IAT hooks in the game EXE).
-//  Only D3D11/DXGI object vtables are patched.
+//  Multiplayer rule: the files TombRaider.exe, steam_api.dll and
+//  EOSSDK-Win32-Shipping.dll are NEVER modified on disk, and steam_api.dll /
+//  EOSSDK are never touched in memory either (no IAT hooks in the game EXE).
+//  Since v1.4.7-beta4 exactly one byte of TombRaider.exe code is changed in
+//  memory (per-frame HUD relayout, RelayoutEveryFrame=0 turns it off); apart
+//  from that only D3D11/DXGI object vtables are patched.
 //
 //  Build: x86 only, cl /O2 /MT /std:c++17 /EHsc /W4 (Dear ImGui: /O1; the
 //  IMGUI_DISABLE_* defines in build.bat must match for all translation
@@ -107,9 +120,9 @@
 extern "C" const char TRHF_Marker[] = "TR_HUD_Fix_Marker_v1";
 #pragma comment(linker, "/INCLUDE:_TRHF_Marker")
 
-static const char* const kVersion = "1.4.7-beta1"; // v1.4.7: public test build (internal test3)
+static const char* const kVersion = "1.4.7-beta4"; // v1.4.7: public test build
 
-static const char* const kBuildTarget = "PROXY (d3d11.dll)";
+static const char* const kBuildTarget = "d3d11.dll proxy / .asi plugin (same binary)";
 
 // =============================================================================
 //  Small helpers
@@ -254,6 +267,7 @@ void operator delete[](void* p, const std::nothrow_t&) noexcept { CountedFree(p)
 //  Global state
 // =============================================================================
 static HMODULE g_hSelf         = nullptr;
+static bool    g_asiMode       = false; // v1.4.7-beta4: loaded as *.asi (ASI loader)
 static wchar_t g_selfPath[1024] = {};
 static wchar_t g_selfDir[1024]  = {};
 static wchar_t g_iniPath[1024]  = {};
@@ -297,6 +311,8 @@ struct Config
     uint64_t backdropPsHash     = 0xEF336D585C6DE33Eull;
     float    backdropX          = 0.3963f;
     float    backdropY          = 0.9306f;
+    // v1.4.7-beta4: per-frame HUD relayout (one byte in TombRaider.exe code, in memory only)
+    bool     relayoutEveryFrame = true;
     // Prompt layer ("Press [E]" prompts left at the stage origin), v1.1.2
     bool     fixPrompt          = true;
     float    promptLayerW       = 12313.5f;  // c3.w of the prompt layer
@@ -329,6 +345,7 @@ struct Config
     // [Perf]
     int      fpsLimit           = 0;    // 0 = off, else 20..360
     bool     showFpsOverlay     = false;
+    bool     showFrameGraph     = false; // v1.4.7-beta4: frame-time graph in the FPS overlay
     UINT     overlayHotkey      = 0;    // 0 = none
     UINT     perfTestHotkey     = 0;    // 0 = none (diagnostics: live hook A/B test)
     UINT     benchHotkey        = 0;    // 0 = none (diagnostics: automatic hook benchmark)
@@ -1174,6 +1191,7 @@ static void ReadIni()
     g_cfg.backdropY = Min(Max(ReadIniFloat(L"Fix", L"BackdropTargetNdcY", 0.9306f), -1.0f), 1.0f);
 
     // Prompt layer fix
+    g_cfg.relayoutEveryFrame = GetPrivateProfileIntW(L"Fix", L"RelayoutEveryFrame", 1, g_iniPath) != 0;
     g_cfg.fixPrompt   = GetPrivateProfileIntW(L"Fix", L"FixPrompt", 1, g_iniPath) != 0;
     g_cfg.promptLayerW = ReadIniFloat(L"Fix", L"PromptLayerW", 12313.5f);
     g_cfg.promptShiftX = Min(Max(ReadIniFloat(L"Fix", L"PromptShiftNdcX", 0.99844f), -2.0f), 2.0f);
@@ -1223,6 +1241,7 @@ static void ReadIni()
     const int fl = static_cast<int>(GetPrivateProfileIntW(L"Perf", L"FpsLimit", 0, g_iniPath));
     g_cfg.fpsLimit = (fl <= 0) ? 0 : Min(Max(fl, 20), 360);
     g_cfg.showFpsOverlay = GetPrivateProfileIntW(L"Perf", L"ShowFpsOverlay", 0, g_iniPath) != 0;
+    g_cfg.showFrameGraph = GetPrivateProfileIntW(L"Perf", L"ShowFrameGraph", 0, g_iniPath) != 0;
     g_cfg.overlayHotkey = ReadIniHotkey(L"Perf", L"OverlayHotkey", L"0", 0u);
     g_cfg.perfTestHotkey = ReadIniHotkey(L"Perf", L"PerfTestHotkey", L"0", 0u);
     g_cfg.benchHotkey = ReadIniHotkey(L"Perf", L"BenchHotkey", L"0", 0u);
@@ -1776,6 +1795,7 @@ struct HookedTable
     bool            writable; // RW memory -> re-arm without VirtualProtect
     // Fix state of the context that owns this table
     ID3D11Buffer*   fixCB;    // our dynamic 192-byte CB (game device only)
+    ID3D11DeviceContext* fixCtx; // v1.4.7-beta2: context fixCB belongs to (shared wrapper tables)
     const void*     vsS0;     // game buffer bound to VS slot 0
     uint64_t        vsHash;   // bytecode hash of the bound VS
     bool            hudVs;    // vsHash is listed in HudVsHashes
@@ -3877,6 +3897,156 @@ static void GateBeginDraw(ID3D11DeviceContext* This)
 // bound, call FixAfterDraw), FIX_SKIP (do not draw) or FIX_NONE. Also records
 // the matrix as drawn for the watchdog (t_drawM / t_drawHave / t_drawGated) and
 // the [INV] facts (t_inv) - only while logging is on (diag).
+// -----------------------------------------------------------------------------
+//  v1.4.7-beta4: per-frame HUD relayout (root cause fix)
+//
+//  Since patch 829 each Scaleform HUD movie runs its screen layout update only
+//  on its first two frames (counter at movie+0xCC, `cmp eax,2; jge skip`), so a
+//  movie created before the layout settles keeps a stale placement - the
+//  off-screen / top-left HUD elements. Build 743 ran it every frame.
+//  Turning the jge (0F 8D) into jo (0F 80) restores that. Location and method
+//  found by PlayDay, PatchFix (https://github.com/playday3008/PatchFix, MIT
+//  License, Copyright (c) 2026 PlayDay); the signature is taken from there.
+//
+//  One byte in the code of TombRaider.exe in memory, written once at the first
+//  device creation (game code is running and unpacked by then); the file on
+//  disk is never touched. Exactly one signature match is required, otherwise
+//  nothing is written and the matrix rules stay the fallback. Already 0F 80
+//  (PatchFix installed) = left alone, only detected. While the byte is 0F 80
+//  the matrix rules are off (the game places the HUD itself).
+//  EnableFix=0 / F9 / menu toggle restore 0F 8D (only if we wrote it).
+// -----------------------------------------------------------------------------
+static volatile LONG g_relayoutState = 0;       // 0 not tried, 1 ours, 2 foreign (already patched), -1 n/a
+static unsigned char* volatile g_relayoutByte = nullptr;
+static volatile LONG g_relayoutOn = 0;          // byte currently 0x80 -> matrix rules off
+
+static const unsigned char kRelayoutSig[25] = {0x8B, 0x87, 0xCC, 0x00, 0x00, 0x00, 0x83, 0xF8, 0x02,
+                                               0x0F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8B, 0x4F, 0x48,
+                                               0x40, 0x89, 0x87, 0xCC, 0x00, 0x00, 0x00};
+static const unsigned char kRelayoutMask[25] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1,
+                                                1, 1, 1, 1, 1, 1, 1};
+
+// SEH-guarded scan of the executable sections of the game EXE (no C++ objects here).
+static int RelayoutScan(unsigned char** found)
+{
+    int matches = 0;
+    __try
+    {
+        unsigned char* base = reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
+        const IMAGE_DOS_HEADER* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (!base || dos->e_magic != IMAGE_DOS_SIGNATURE)
+            return -1;
+        const IMAGE_NT_HEADERS* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE)
+            return -1;
+        const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+        for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec)
+        {
+            if (!(sec->Characteristics & IMAGE_SCN_MEM_EXECUTE))
+                continue;
+            unsigned char* p = base + sec->VirtualAddress;
+            const DWORD size = sec->Misc.VirtualSize;
+            if (size < sizeof(kRelayoutSig))
+                continue;
+            unsigned char* const end = p + size - sizeof(kRelayoutSig);
+            for (; p <= end; ++p)
+            {
+                if (p[0] != 0x8B || p[1] != 0x87 || p[2] != 0xCC)
+                    continue;
+                size_t k = 3;
+                while (k < sizeof(kRelayoutSig) && (!kRelayoutMask[k] || p[k] == kRelayoutSig[k]))
+                    ++k;
+                if (k != sizeof(kRelayoutSig) || (p[10] != 0x8D && p[10] != 0x80))
+                    continue;
+                if (++matches == 1)
+                    *found = p + 10;
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return -2;
+    }
+    return matches;
+}
+
+static bool RelayoutWrite(unsigned char* at, unsigned char op)
+{
+    DWORD oldProt = 0;
+    if (!VirtualProtect(at, 1, PAGE_EXECUTE_READWRITE, &oldProt))
+        return false;
+    *reinterpret_cast<volatile unsigned char*>(at) = op; // single byte, atomic for the render thread
+    DWORD tmp = 0;
+    VirtualProtect(at, 1, oldProt, &tmp);
+    FlushInstructionCache(GetCurrentProcess(), at, 1);
+    return true;
+}
+
+// Once, at the first device creation.
+static void RelayoutInstall()
+{
+    if (InterlockedCompareExchange(&g_relayoutState, -1, 0) != 0)
+        return; // already tried
+    unsigned char* at = nullptr;
+    const DWORD t0 = GetTickCount();
+    const int n = RelayoutScan(&at);
+    const DWORD ms = GetTickCount() - t0;
+    if (n != 1 || !at || at[-1] != 0x0F)
+    {
+        Log("[RELAYOUT] layout gate not found (%d matches, %lu ms) - build without the patch-829 gate (e.g. 743) "
+            "or unknown build; HUD matrix rules stay active", n, ms);
+        EventPush("[RELAYOUT] gate not found (%d matches)", n);
+        return;
+    }
+    g_relayoutByte = at;
+    if (at[0] == 0x80)
+    {
+        InterlockedExchange(&g_relayoutState, 2);
+        InterlockedExchange(&g_relayoutOn, 1);
+        Log("[RELAYOUT] gate at TombRaider.exe+0x%lX already patched (another mod, e.g. PatchFix) - left alone, "
+            "HUD matrix rules off while it stays patched (%lu ms)",
+            static_cast<ULONG>(at - 1 - reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr))), ms);
+        EventPush("[RELAYOUT] gate already patched by another mod");
+        return;
+    }
+    InterlockedExchange(&g_relayoutState, 1);
+    const bool want = g_cfg.relayoutEveryFrame && g_fixRuntime;
+    if (want && RelayoutWrite(at, 0x80))
+        InterlockedExchange(&g_relayoutOn, 1);
+    Log("[RELAYOUT] gate at TombRaider.exe+0x%lX found (%lu ms) - per-frame HUD layout %s",
+        static_cast<ULONG>(at - 1 - reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr))), ms,
+        g_relayoutOn ? "ON (HUD matrix rules off)" : (want ? "FAILED (VirtualProtect)" : "off (EnableFix=0 or RelayoutEveryFrame=0)"));
+    EventPush("[RELAYOUT] gate found, per-frame layout %s", g_relayoutOn ? "on" : "off");
+}
+
+// From PollFix (50 ms): follow EnableFix toggles (F9 / menu) and a foreign mod's toggles.
+static void RelayoutSync()
+{
+    unsigned char* at = g_relayoutByte;
+    if (!at)
+        return;
+    const LONG state = g_relayoutState;
+    if (state == 1)
+    {
+        const bool want = g_cfg.relayoutEveryFrame && g_fixRuntime;
+        const unsigned char op = want ? 0x80 : 0x8D;
+        if (at[0] != op && (at[0] == 0x80 || at[0] == 0x8D) && RelayoutWrite(at, op))
+            Log("[RELAYOUT] per-frame HUD layout %s", want ? "ON" : "OFF");
+    }
+    InterlockedExchange(&g_relayoutOn, at[0] == 0x80 ? 1 : 0);
+}
+
+static const char* RelayoutStatusText()
+{
+    switch (g_relayoutState)
+    {
+    case 1:  return g_relayoutOn ? "active (game lays out the HUD every frame)" : "off";
+    case 2:  return g_relayoutOn ? "active via another mod (PatchFix)" : "off (other mod)";
+    case 0:  return "waiting for the game";
+    default: return "not available on this build - matrix correction in use";
+    }
+}
+
 static int FixBeforeDraw(ID3D11DeviceContext* This, ID3D11Buffer** prev, UINT indexCount)
 {
     const bool diag = LoggingActive();
@@ -3964,6 +4134,10 @@ static int FixBeforeDraw(ID3D11DeviceContext* This, ID3D11Buffer** prev, UINT in
         g_hudSeenGameplay = true; // diagnostics ([WATCH] layer warning)
     if (!g_fixRuntime || !t->fixCB)
         return FIX_NONE; // fix off: gate/watchdog only
+    if (t->fixCtx && t->fixCtx != This)
+        return FIX_NONE; // v1.4.7-beta2: shared table, CB belongs to another device's context
+    if (g_relayoutOn)
+        return FIX_NONE; // v1.4.7-beta4: the game places the HUD itself again
 
     // ---- B. gameplay rules, at most one per draw ----
     FixParams p = {};
@@ -4119,8 +4293,17 @@ static int FixBeforeDraw(ID3D11DeviceContext* This, ID3D11Buffer** prev, UINT in
     const TRHF_PFN_Unmap unmap = TRHF_ORIG(TRHF_PFN_Unmap, VT_Unmap);
     const TRHF_PFN_SetConstantBuffers setCB = TRHF_ORIG(TRHF_PFN_SetConstantBuffers, VT_VSSetConstantBuffers);
     D3D11_MAPPED_SUBRESOURCE ms = {};
-    if (FAILED(map(This, t->fixCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)) || !ms.pData)
-        return FIX_NONE;
+    {
+        const HRESULT mhr = map(This, t->fixCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms);
+        if (FAILED(mhr) || !ms.pData)
+        {
+            static volatile LONG s_mapFailLogged = 0; // v1.4.7-beta2: no silent failure
+            if (diag && InterlockedExchange(&s_mapFailLogged, 1) == 0)
+                Log("[FIX] Map of own CB failed hr=0x%08lX (context %p) - correction skipped",
+                    static_cast<unsigned long>(mhr), static_cast<void*>(This));
+            return FIX_NONE;
+        }
+    }
     memcpy(ms.pData, c, kFixCBBytes);
     unmap(This, t->fixCB, 0);
 
@@ -4616,14 +4799,94 @@ static int InvInsert(uint64_t key, uint64_t baseKey)
     return res;
 }
 
+// v1.4.7-beta3: rest positions ([INV] rest). The "new" entries above are capped at
+// kInvPerBase per element type and are mostly slide-in animation steps, so the
+// final on-screen position of an animated element was never logged. Here every
+// gameplay HUD draw counts hits on its exact anchor (0.002 grid); an anchor drawn
+// kRestHits times is an element at rest and is logged once (max kRestPerBase per
+// element type). Animation steps get only a few hits each. Fixed tables, no heap;
+// the hit table is cleared when full. Logging only (t_inv is set only with diag).
+static const UINT    kRestSlots   = 16384;
+static const UINT    kRestCap     = 12288;
+static const UINT    kRestHits    = 60;    // ~0.5 s at 120 fps, ~1 s at 60 fps
+static const UINT    kRestPerBase = 6;
+static const UINT    kRestDone    = 0xFFFFFFFFu;
+static uint64_t      g_restKeys[kRestSlots] = {};
+static uint32_t      g_restHits[kRestSlots] = {};
+static UINT          g_restCount = 0;
+static uint64_t      g_restBaseKeys[kInvSlots] = {};
+static uint8_t       g_restBaseCnt[kInvSlots] = {};
+static UINT          g_restBaseCount = 0;
+
+// true = this anchor just reached kRestHits and is to be logged.
+static bool RestHit(uint64_t key, uint64_t baseKey)
+{
+    bool logIt = false;
+    AcquireSRWLockExclusive(&g_invLock);
+    if (g_restCount >= kRestCap)
+    {
+        memset(g_restKeys, 0, sizeof(g_restKeys));
+        memset(g_restHits, 0, sizeof(g_restHits));
+        g_restCount = 0;
+    }
+    UINT pos = static_cast<UINT>((key * 0x9E3779B97F4A7C15ull) >> 50); // 0..16383
+    while (g_restKeys[pos] != 0 && g_restKeys[pos] != key)
+        pos = (pos + 1u) & (kRestSlots - 1u);
+    if (g_restKeys[pos] == 0)
+    {
+        g_restKeys[pos] = key;
+        g_restHits[pos] = 0;
+        ++g_restCount;
+    }
+    if (g_restHits[pos] != kRestDone && ++g_restHits[pos] >= kRestHits)
+    {
+        g_restHits[pos] = kRestDone;
+        UINT bpos = InvSlot(baseKey ^ 0x2545F4914F6CDD1Dull);
+        while (g_restBaseKeys[bpos] != 0 && g_restBaseKeys[bpos] != baseKey)
+            bpos = (bpos + 1u) & (kInvSlots - 1u);
+        if (g_restBaseKeys[bpos] == 0 && g_restBaseCount < kInvCap)
+        {
+            g_restBaseKeys[bpos] = baseKey;
+            ++g_restBaseCount;
+        }
+        if (g_restBaseKeys[bpos] == baseKey && static_cast<UINT>(g_restBaseCnt[bpos]) < kRestPerBase)
+        {
+            ++g_restBaseCnt[bpos];
+            logIt = true;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_invLock);
+    return logIt;
+}
+
+static void InvLogLine(const char* kind, const InvDrawInfo& e, const DrawInfo& d)
+{
+    const double wR = floor(static_cast<double>(e.w) * 10.0 + 0.5) / 10.0; // logged value (0.1)
+    char ruleStr[8] = "none";
+    if (e.rule)
+    {
+        ruleStr[0] = e.rule;
+        ruleStr[1] = 0;
+    }
+    char drawnStr[64] = "hidden";
+    if (!e.hidden)
+        _snprintf_s(drawnStr, sizeof(drawnStr), _TRUNCATE, "(%.4f,%.4f)", static_cast<double>(e.dax),
+                    static_cast<double>(e.day));
+    const double tSec = static_cast<double>(GetTickCount64() - g_startTick) / 1000.0;
+    const ULONG bb = static_cast<ULONG>(g_lastBbWH);
+    Log("[INV] %s t=%.3f layer=%c w=%.1f gate=%s bb=%lux%lu vsh=%016llX psh=%016llX cnt=%u anchor=(%.4f,%.4f) "
+        "scale=(%.6f,%.6f) rule=%s drawn=%s",
+        kind, tSec, e.layer, wR, e.gated ? "menu" : "game", bb >> 16, bb & 0xFFFFul, e.vsh, e.psh, d.count,
+        static_cast<double>(e.ax), static_cast<double>(e.ay), static_cast<double>(e.sx), static_cast<double>(e.sy),
+        ruleStr, drawnStr);
+}
+
 // After the draw (logging active), uses t_inv from FixBeforeDraw.
 static void InvDraw(const DrawInfo& d)
 {
     if (!t_inv.have)
         return;
     t_inv.have = false;
-    if (g_invFull)
-        return; // stop adding
     const InvDrawInfo& e = t_inv;
     // Base key: shaders, layer, count.
     Fnv f;
@@ -4631,8 +4894,19 @@ static void InvDraw(const DrawInfo& d)
     f.Val(e.psh);
     f.Val(e.layer);
     f.Val(d.count);
-    const double wR = floor(static_cast<double>(e.w) * 10.0 + 0.5) / 10.0; // logged value (0.1)
     const uint64_t baseKey = f.h | 1ull;
+    {
+        // Rest key: base key + anchor on a 0.002 grid.
+        Fnv r = f;
+        const int qx = static_cast<int>(floorf(e.ax / 0.002f + 0.5f));
+        const int qy = static_cast<int>(floorf(e.ay / 0.002f + 0.5f));
+        r.Val(qx);
+        r.Val(qy);
+        if (RestHit(r.h | 1ull, baseKey))
+            InvLogLine("rest", e, d);
+    }
+    if (g_invFull)
+        return; // stop adding
     // Entry key: base key + anchor rounded to 0.05.
     const int rx = static_cast<int>(floorf(e.ax / 0.05f + 0.5f));
     const int ry = static_cast<int>(floorf(e.ay / 0.05f + 0.5f));
@@ -4648,23 +4922,7 @@ static void InvDraw(const DrawInfo& d)
         return;
 
     InterlockedIncrement(&g_invNewSummary);
-    char ruleStr[8] = "none";
-    if (e.rule)
-    {
-        ruleStr[0] = e.rule;
-        ruleStr[1] = 0;
-    }
-    char drawnStr[64] = "hidden";
-    if (!e.hidden)
-        _snprintf_s(drawnStr, sizeof(drawnStr), _TRUNCATE, "(%.4f,%.4f)", static_cast<double>(e.dax),
-                    static_cast<double>(e.day));
-    const double tSec = static_cast<double>(GetTickCount64() - g_startTick) / 1000.0;
-    const ULONG bb = static_cast<ULONG>(g_lastBbWH);
-    Log("[INV] new t=%.3f layer=%c w=%.1f gate=%s bb=%lux%lu vsh=%016llX psh=%016llX cnt=%u anchor=(%.4f,%.4f) "
-        "scale=(%.6f,%.6f) rule=%s drawn=%s",
-        tSec, e.layer, wR, e.gated ? "menu" : "game", bb >> 16, bb & 0xFFFFul, e.vsh, e.psh, d.count,
-        static_cast<double>(e.ax), static_cast<double>(e.ay), static_cast<double>(e.sx), static_cast<double>(e.sy),
-        ruleStr, drawnStr);
+    InvLogLine("new", e, d);
 }
 
 // Called from PollFix: summary every 10 minutes if new entries were added.
@@ -4824,6 +5082,7 @@ static void PollFix()
         }
         g_fixKeyWasDown = down;
     }
+    RelayoutSync(); // v1.4.7-beta4
 
     if (!LoggingActive())
         return; // statistics and summaries are diagnostics
@@ -5857,10 +6116,23 @@ static void InstallContextHooks(ID3D11DeviceContext* ctx, const char* origin)
     writable = IsWritableRange(vtbl, size);
 
     // Fix state belongs to the (new) context living at this table address.
-    if (t->fixCB)
+    // v1.4.7-beta2: a read-only table that is registered again is a vtable
+    // shared by several contexts (wrapper such as ReShade, the table lives in
+    // the wrapper module, not in a context object). The game context is still
+    // alive, so its CB is kept; FixBeforeDraw only uses it on that context.
+    // Before, the next device (e.g. the EOS overlay's) dropped the CB and the
+    // fix stayed off for the whole session.
+    const bool keepFix = reused && !writable && t->fixCB;
+    if (keepFix)
+    {
+        Log("[FIX] shared read-only table %p registered again (%s) - own CB kept for context %p",
+            static_cast<void*>(vtbl), origin, static_cast<void*>(t->fixCtx));
+    }
+    else if (t->fixCB)
     {
         t->fixCB->Release();
         t->fixCB = nullptr;
+        t->fixCtx = nullptr;
     }
     t->vsS0 = nullptr;
     t->vsHash = 0;
@@ -7145,6 +7417,7 @@ static void FixSetupForDevice(ID3D11Device* dev)
             {
                 ID3D11Buffer* old = g_tables[i].fixCB;
                 g_tables[i].fixCB = cb;
+                g_tables[i].fixCtx = ctx; // compared only, no reference held
                 if (old && old != cb)
                     old->Release();
                 attached = true;
@@ -7677,7 +7950,7 @@ struct HotkeyRow
 };
 static HotkeyRow g_hkRows[] = {
     { "Menu", &g_cfg.menuHotkey },
-    { "Toggle fix", &g_cfg.fixToggleHotkey },
+    { "HUD fix on/off", &g_cfg.fixToggleHotkey },
     { "FPS overlay", &g_cfg.overlayHotkey },
     { "Capture (debug)", &g_cfg.captureHotkey },
 };
@@ -7817,9 +8090,36 @@ static void TrSectionHeader(const char* label)
     const float w = ImGui::GetContentRegionAvail().x;
     const float h = ImGui::GetTextLineHeight() + 4.0f * s;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(240, 240, 235, 255));
-    dl->AddText(ImVec2(p.x + 6.0f * s, p.y + 2.0f * s), IM_COL32(0, 0, 0, 255), label);
-    ImGui::Dummy(ImVec2(w, h));
+    // v1.4.7-beta4: red accent (as in the logo) + label + hairline instead of a full white bar.
+    dl->AddRectFilled(p, ImVec2(p.x + 3.0f * s, p.y + h), IM_COL32(170, 30, 25, 255));
+    dl->AddText(ImVec2(p.x + 9.0f * s, p.y + 2.0f * s), IM_COL32(240, 240, 235, 255), label);
+    const float tx = p.x + 9.0f * s + ImGui::CalcTextSize(label).x + 8.0f * s;
+    if (tx < p.x + w)
+        dl->AddLine(ImVec2(tx, p.y + h * 0.5f + 1.0f), ImVec2(p.x + w, p.y + h * 0.5f + 1.0f), IM_COL32(240, 240, 235, 70),
+                    1.0f);
+    ImGui::Dummy(ImVec2(w, h + 2.0f * s));
+}
+
+// v1.4.7-beta4: status line with a small filled marker (white = active, grey = off).
+static void TrStatus(bool active, const char* fmt, ...)
+{
+    const float s = g_ov.uiScale;
+    char text[192];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf_s(text, sizeof(text), _TRUNCATE, fmt, ap);
+    va_end(ap);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float lh = ImGui::GetTextLineHeight();
+    const float r = 4.0f * s;
+    ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + r + 1.0f * s, p.y + lh * 0.5f + 1.0f), r,
+                                               active ? IM_COL32(240, 240, 235, 255) : IM_COL32(110, 110, 105, 255));
+    ImGui::Dummy(ImVec2(r * 2.0f + 6.0f * s, lh));
+    ImGui::SameLine(0.0f, 0.0f);
+    if (active)
+        ImGui::TextUnformatted(text);
+    else
+        ImGui::TextDisabled("%s", text);
 }
 
 // Button: dark with thin white frame; hovered/active = white bar with black text.
@@ -7936,6 +8236,7 @@ static void MenuSaveIni()
     ok = IniWriteKey(L"Menu", L"MenuHotkey", g_cfg.menuHotkey) && ok;
     ok = IniWriteInt(L"Perf", L"FpsLimit", g_cfg.fpsLimit) && ok;
     ok = IniWriteInt(L"Perf", L"ShowFpsOverlay", g_cfg.showFpsOverlay ? 1 : 0) && ok;
+    ok = IniWriteInt(L"Perf", L"ShowFrameGraph", g_cfg.showFrameGraph ? 1 : 0) && ok;
     ok = IniWriteKey(L"Perf", L"OverlayHotkey", g_cfg.overlayHotkey) && ok;
     ok = IniWriteInt(L"Display", L"Borderless", g_cfg.borderless ? 1 : 0) && ok;
     ok = IniWriteInt(L"Display", L"FlipModel", g_cfg.flipModel ? 1 : 0) && ok;
@@ -7970,6 +8271,7 @@ static void MenuResetDefaults()
     g_cfg.fixSalvage      = true;
     g_cfg.fpsLimit        = 0;
     g_cfg.showFpsOverlay  = false;
+    g_cfg.showFrameGraph  = false;
     g_cfg.borderless      = false;
     g_cfg.flipModel       = false;
     g_cfg.allowTearing    = false;
@@ -7989,11 +8291,12 @@ enum MenuTab
     TAB_FIX,
     TAB_PERF,
     TAB_DISPLAY,
+    TAB_PATCHFIX, // v1.4.7-beta4
     TAB_HOTKEYS,
     TAB_INFO,
     TAB_COUNT
 };
-static const char* const kTabNames[TAB_COUNT] = { "FIX", "PERFORMANCE", "DISPLAY", "HOTKEYS", "INFO" };
+static const char* const kTabNames[TAB_COUNT] = { "HUD", "FPS", "DISPLAY", "PATCHFIX", "KEYS", "INFO" };
 #ifdef TRHF_MENU_PREVIEW
 static int g_previewTab = -1; // menu_preview.exe only: tab forced via ImGuiTabItemFlags_SetSelected (-1 = none)
 #endif
@@ -8003,12 +8306,31 @@ static ImVec4 MenuWarnColor() { return ImVec4(150.0f / 255.0f, 40.0f / 255.0f, 3
 static void MenuTabFix()
 {
     bool fixOn = g_fixRuntime != 0;
-    if (ImGui::Checkbox("Enable fix", &fixOn))
+    if (ImGui::Checkbox("HUD fix", &fixOn))
     {
         InterlockedExchange(&g_fixRuntime, fixOn ? 1 : 0);
         Log("[FIX] toggled %s (menu)", fixOn ? "ON" : "OFF");
     }
-    ImGui::SetItemTooltip("Toggle the HUD correction.");
+    ImGui::SetItemTooltip("Off = the game's original (broken) HUD placement, for comparison.");
+    ImGui::Spacing();
+    // v1.4.7-beta4: with the per-frame layout the game places the HUD itself;
+    // the per-element matrix correction is only the fallback.
+    TrSectionHeader("STATUS");
+    TrStatus(g_relayoutOn != 0, "HUD layout: %s", RelayoutStatusText());
+    if (g_relayoutOn)
+    {
+        ImGui::TextDisabled("The game places every HUD element itself again,");
+        ImGui::TextDisabled("as in build 743 (before the 2021 update).");
+        ImGui::Spacing();
+        ImGui::TextDisabled("Cause and patch location found by PlayDay (PatchFix).");
+        return;
+    }
+    ImGui::TextDisabled("Per-element correction (fallback for builds without");
+    ImGui::TextDisabled("the layout gate).");
+    if (!fixOn)
+        return;
+    ImGui::Spacing();
+    TrSectionHeader("FALLBACK CORRECTION");
     ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
     if (ImGui::Combo("Backdrop", &g_cfg.fixBackdrop, "Off\0" "Move\0" "Hide\0"))
         Log("[FIX] backdrop mode %d (menu)", g_cfg.fixBackdrop);
@@ -8042,6 +8364,7 @@ static void MenuTabFix()
 
 static void MenuTabPerf(float s)
 {
+    TrSectionHeader("FRAME RATE");
     ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
     static const int kLimitPresets[] = { 0, 30, 60, 120, 144 };
     int sel = 5;
@@ -8072,9 +8395,16 @@ static void MenuTabPerf(float s)
         ImGui::SetItemTooltip("Target frame rate (20..360).");
     }
     ImGui::PopItemWidth();
+    ImGui::Spacing();
+    TrSectionHeader("OVERLAY");
     ImGui::Checkbox("FPS overlay", &g_cfg.showFpsOverlay);
     ImGui::SetItemTooltip("Small FPS counter in the top-right corner.");
+    ImGui::BeginDisabled(!g_cfg.showFpsOverlay);
+    ImGui::Checkbox("Frame time graph in overlay", &g_cfg.showFrameGraph); // v1.4.7-beta4
+    ImGui::SetItemTooltip("Adds the frame time graph of the last frames below the FPS counter.");
+    ImGui::EndDisabled();
     ImGui::Spacing();
+    TrSectionHeader("LIVE");
     ImGui::Text("FPS %.1f | %.2f ms | 1%% low %.1f", static_cast<double>(g_perfFps), static_cast<double>(g_perfMs),
                 static_cast<double>(g_perfLow1));
     // Fixed Y range so a steady frame time is a steady line: 0..2x target, else 0..50 ms.
@@ -8086,6 +8416,7 @@ static void MenuTabPerf(float s)
 
     // v1.4.6 low address-space warning + address-space bar (cached values, max. 1 refresh/s)
     ImGui::Spacing();
+    TrSectionHeader("MEMORY");
     if (ImGui::Checkbox("Low memory warning", &g_cfg.memWarning))
         Log("[MEM] low memory warning %s (menu)", g_cfg.memWarning ? "on" : "off");
     ImGui::SetItemTooltip("Shows a notice when the game's 32-bit address space runs low,\n"
@@ -8096,9 +8427,8 @@ static void MenuTabPerf(float s)
         const ULONGLONG usedMB = g_memStat.totalMB > g_memStat.availMB ? g_memStat.totalMB - g_memStat.availMB : 0ull;
         const float frac = static_cast<float>(static_cast<double>(usedMB) / static_cast<double>(g_memStat.totalMB));
         char ov[96];
-        _snprintf_s(ov, sizeof(ov), _TRUNCATE, "%.2f / %.2f GB used - largest free block %llu MB",
-                    static_cast<double>(usedMB) / 1024.0, static_cast<double>(g_memStat.totalMB) / 1024.0,
-                    g_memStat.largestMB);
+        _snprintf_s(ov, sizeof(ov), _TRUNCATE, "%.2f / %.2f GB", static_cast<double>(usedMB) / 1024.0,
+                    static_cast<double>(g_memStat.totalMB) / 1024.0);
         // Neutral grey normally (ImGui's default bar colour is yellow and reads
         // like a warning); amber when getting close, red when the warning is active.
         ImVec4 barCol(0.40f, 0.42f, 0.38f, 1.0f);
@@ -8108,7 +8438,7 @@ static void MenuTabPerf(float s)
             barCol = ImVec4(0.70f, 0.50f, 0.04f, 1.0f); // amber
         ImGui::PushStyleColor(ImGuiCol_PlotHistogram, barCol);
         const int pushed = 1;
-        ImGui::TextUnformatted("Address space used");
+        ImGui::Text("Address space used (largest free block %llu MB)", g_memStat.largestMB);
         ImGui::ProgressBar(frac, ImVec2(ImGui::GetContentRegionAvail().x, 0.0f), ov);
         if (pushed)
             ImGui::PopStyleColor(pushed);
@@ -8120,6 +8450,7 @@ static void MenuTabPerf(float s)
 
 static void MenuTabDisplay()
 {
+    TrSectionHeader("WINDOW");
     ImGui::TextDisabled("Changes apply after a game restart.");
     ImGui::Checkbox("Borderless (experimental)", &g_cfg.borderless);
     ImGui::SetItemTooltip("Borderless window instead of exclusive fullscreen.\n"
@@ -8132,7 +8463,8 @@ static void MenuTabDisplay()
     ImGui::SetItemTooltip("Tearing/VRR with VSync off (needs flip model).");
     ImGui::EndDisabled();
     ImGui::Spacing();
-    ImGui::TextDisabled("Active: %s, %s%s", g_startBorderless ? "borderless" : "fullscreen",
+    TrSectionHeader("ACTIVE NOW");
+    ImGui::TextDisabled("%s, %s%s", g_startBorderless ? "borderless" : "fullscreen",
                         g_flipActive ? "flip" : "legacy", g_tearingActive ? ", tearing" : "");
     const bool wantTearing = g_cfg.flipModel && g_cfg.allowTearing;
     if (g_cfg.borderless != g_startBorderless || g_cfg.flipModel != g_startFlip || wantTearing != g_startTearing)
@@ -8142,6 +8474,7 @@ static void MenuTabDisplay()
 static void MenuTabHotkeys(float s)
 {
     HotkeyPollBind();
+    TrSectionHeader("HOTKEYS");
     const UINT rows = g_cfg.enableLogging ? kHkRows : kHkRows - 1u; // capture only with logging
     for (UINT r = 0; r < rows; ++r)
     {
@@ -8188,10 +8521,176 @@ static void MenuTabHotkeys(float s)
         ImGui::TextColored(MenuWarnColor(), "%s", g_ov.bindMsg);
 }
 
+// v1.4.7-beta4: PatchFix (PlayDay, TR.2013.PatchFix.asi) settings. Only shown as
+// controls when that plugin is loaded in the game; the values are written to its
+// own TR.2013.PatchFix.ini, which it reloads while the game runs. Its code is
+// never called or patched by us. File reads only while this tab is open (2 s).
+struct PatchFixUi
+{
+    HMODULE mod;
+    DWORD   detectTick;
+    DWORD   readTick;
+    wchar_t ini[MAX_PATH];
+    bool    shake, cinematic, relayout;
+    float   fov;
+    int     cap;
+    bool    writeFailed;
+};
+static PatchFixUi g_pf = {};
+
+static bool PfBool(const wchar_t* sec, const wchar_t* key, bool def)
+{
+    wchar_t v[16] = {};
+    GetPrivateProfileStringW(sec, key, def ? L"true" : L"false", v, 16, g_pf.ini);
+    return _wcsicmp(v, L"true") == 0 || _wcsicmp(v, L"1") == 0 || _wcsicmp(v, L"yes") == 0 || _wcsicmp(v, L"on") == 0;
+}
+
+static float PfFloat(const wchar_t* sec, const wchar_t* key, float def)
+{
+    wchar_t v[32] = {};
+    GetPrivateProfileStringW(sec, key, L"", v, 32, g_pf.ini);
+    return v[0] ? static_cast<float>(_wtof(v)) : def;
+}
+
+static void PfRead()
+{
+    g_pf.relayout  = PfBool(L"UI", L"RelayoutEveryFrame", true);
+    g_pf.shake     = PfBool(L"Camera", L"DisableShake", false);
+    g_pf.cinematic = PfBool(L"Camera", L"ClampCinematicAspect", true);
+    g_pf.fov       = Min(Max(PfFloat(L"Camera", L"FovMultiplier", 1.0f), 0.5f), 2.0f);
+    g_pf.cap       = static_cast<int>(PfFloat(L"FPS", L"FrameCap", 0.0f));
+    if (g_pf.cap < 0)
+        g_pf.cap = 0;
+}
+
+static void PfWrite(const wchar_t* sec, const wchar_t* key, const wchar_t* val)
+{
+    const BOOL ok = WritePrivateProfileStringW(sec, key, val, g_pf.ini);
+    g_pf.writeFailed = !ok;
+    char s8[32], k8[64], v8[64];
+    Log("[PATCHFIX] [%s] %s=%s%s", ToUtf8(sec, s8, sizeof(s8)), ToUtf8(key, k8, sizeof(k8)), ToUtf8(val, v8, sizeof(v8)),
+        ok ? "" : " - write FAILED");
+}
+
+static void PfDetect()
+{
+    const DWORD now = GetTickCount();
+    if (g_pf.detectTick && now - g_pf.detectTick < 2000u)
+        return;
+    g_pf.detectTick = now;
+    HMODULE m = GetModuleHandleW(L"TR.2013.PatchFix.asi");
+    if (m && m != g_pf.mod)
+    {
+        wchar_t path[MAX_PATH] = {};
+        const DWORD n = GetModuleFileNameW(m, path, MAX_PATH);
+        if (n > 4 && n < MAX_PATH)
+        {
+            wcscpy_s(path + n - 4, MAX_PATH - (n - 4), L".ini");
+            wcscpy_s(g_pf.ini, path);
+            g_pf.readTick = 0;
+        }
+        else
+        {
+            m = nullptr;
+        }
+    }
+    g_pf.mod = m;
+    if (g_pf.mod && (!g_pf.readTick || now - g_pf.readTick >= 2000u))
+    {
+        PfRead();
+        g_pf.readTick = now;
+    }
+}
+
+static void MenuTabPatchFix(float s)
+{
+    PfDetect();
+    if (!g_pf.mod)
+    {
+        TrSectionHeader("PATCHFIX");
+        TrStatus(false, "PatchFix by PlayDay is not installed.");
+        ImGui::Spacing();
+        ImGui::TextDisabled("It adds camera shake, field of view, ultrawide");
+        ImGui::TextDisabled("cutscene and frame cap options. Once it is");
+        ImGui::TextDisabled("installed, its settings appear here.");
+        ImGui::Spacing();
+        ImGui::TextDisabled("Install: TR.2013.PatchFix.asi + .ini and the x86");
+        ImGui::TextDisabled("Ultimate ASI Loader in the game folder. If the");
+        ImGui::TextDisabled("loader does not start as version.dll, name it");
+        ImGui::TextDisabled("wininet.dll.");
+        return;
+    }
+    wchar_t buf[32];
+    TrSectionHeader("PATCHFIX");
+    TrStatus(true, "PatchFix by PlayDay is loaded.");
+    ImGui::TextDisabled("Changes are saved to its ini and apply at once.");
+    ImGui::Spacing();
+    TrSectionHeader("CAMERA");
+    if (ImGui::Checkbox("Disable camera shake", &g_pf.shake))
+        PfWrite(L"Camera", L"DisableShake", g_pf.shake ? L"true" : L"false");
+    ImGui::SetItemTooltip("Removes the gameplay camera shake. Cutscenes keep theirs.");
+    if (ImGui::Checkbox("Ultrawide cutscenes (Hor+)", &g_pf.cinematic))
+        PfWrite(L"Camera", L"ClampCinematicAspect", g_pf.cinematic ? L"true" : L"false");
+    ImGui::SetItemTooltip("Keeps in-engine cutscenes uncropped on displays wider than 16:9.");
+    ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
+    ImGui::SliderFloat("Field of view", &g_pf.fov, 0.8f, 1.5f, "%.2fx");
+    if (ImGui::IsItemDeactivatedAfterEdit())
+    {
+        _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%.2f", static_cast<double>(g_pf.fov));
+        PfWrite(L"Camera", L"FovMultiplier", buf);
+    }
+    ImGui::SetItemTooltip("Gameplay cameras only. 1.00x = original.");
+    ImGui::Spacing();
+    TrSectionHeader("FRAME CAP");
+    ImGui::SliderInt("PatchFix cap", &g_pf.cap, 0, 240, g_pf.cap == 0 ? "off" : "%d FPS");
+    if (ImGui::IsItemDeactivatedAfterEdit())
+    {
+        if (g_pf.cap > 0 && g_pf.cap < 15)
+            g_pf.cap = 15;
+        _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%d", g_pf.cap);
+        PfWrite(L"FPS", L"FrameCap", buf);
+    }
+    ImGui::SetItemTooltip("60 avoids the Endurance boss QTE freeze at high frame rates.");
+    ImGui::PopItemWidth();
+    if (g_pf.cap > 0 && g_cfg.fpsLimit > 0)
+        ImGui::TextColored(MenuWarnColor(), "Two frame limiters are active - use only one.");
+    ImGui::Spacing();
+    TrSectionHeader("HUD");
+    if (ImGui::Checkbox("Per-frame HUD layout (PatchFix)", &g_pf.relayout))
+        PfWrite(L"UI", L"RelayoutEveryFrame", g_pf.relayout ? L"true" : L"false");
+    ImGui::SetItemTooltip("The same fix as the HUD tab. HUD Fix+ leaves it to PatchFix\n"
+                          "while PatchFix is installed.");
+    if (g_pf.writeFailed)
+        ImGui::TextColored(MenuWarnColor(), "Could not write TR.2013.PatchFix.ini.");
+    (void)s;
+}
+
 static void MenuTabInfo()
 {
+    TrSectionHeader("ABOUT");
     ImGui::Text("TR2013 HUD Fix+ v%s", kVersion);
+    ImGui::TextDisabled("HUD layout cause found by PlayDay (PatchFix, MIT)");
+    ImGui::TextDisabled("Menu: Dear ImGui (MIT, Omar Cornut)");
+    ImGui::Spacing();
+    TrSectionHeader("SYSTEM");
+    ImGui::Text("Loaded as: %s", g_asiMode ? "ASI plugin" : "d3d11.dll");
     ImGui::Text("Resolution %ux%u", g_ov.bbW, g_ov.bbH);
+    TrStatus(g_relayoutOn != 0, "HUD layout: %s", RelayoutStatusText());
+    MemStatNoteMenu();
+    if (g_memStat.valid)
+    {
+        ImGui::Text("Address space: %llu / %llu MB free", g_memStat.availMB, g_memStat.totalMB);
+        ImGui::Text("Largest free block: %llu MB", g_memStat.largestMB);
+    }
+    {
+        char k1[64], k2[64];
+        ImGui::TextDisabled("%s menu | %s fix | ESC close", VkName(g_cfg.menuHotkey, k1, sizeof(k1)),
+                            VkName(g_cfg.fixToggleHotkey, k2, sizeof(k2)));
+    }
+    if (!LoggingActive() && !g_cfg.showAdvanced)
+        return; // v1.4.7-beta4: diagnostics only with logging or ShowAdvanced
+    ImGui::Spacing();
+    TrSectionHeader("DIAGNOSTICS");
     ImGui::Text("Corrected draws/s: %.0f", static_cast<double>(g_ov.rate));
     ImGui::Text("Backdrop fixes/s: %.0f", static_cast<double>(g_ov.bdRate));
     ImGui::Text("Prompt fixes/s: %.0f", static_cast<double>(g_ov.prRate));
@@ -8199,13 +8698,6 @@ static void MenuTabInfo()
     ImGui::Text("Salvage fixes/s: %.0f", static_cast<double>(g_ov.svRate));
     if (LoggingActive())
         ImGui::Text("Watchdog: A %ld / OFF %ld", static_cast<LONG>(g_watchATotal), static_cast<LONG>(g_watchOffTotal));
-    // v1.4.6
-    MemStatNoteMenu();
-    if (g_memStat.valid)
-    {
-        ImGui::Text("Address space: %llu / %llu MB free", g_memStat.availMB, g_memStat.totalMB);
-        ImGui::Text("Largest free block: %llu MB", g_memStat.largestMB);
-    }
     ImGui::TextDisabled("Map safety: stale drops %ld, guard hits %ld", static_cast<LONG>(g_fixStaleDrops),
                         static_cast<LONG>(g_scratchGuardHits));
     ImGui::TextDisabled("Re-arms Map/Unmap/Upd: %ld/%ld/%ld", static_cast<LONG>(g_rearmCount[VT_Map]),
@@ -8214,9 +8706,6 @@ static void MenuTabInfo()
         ImGui::Text("Context: MENU (G%c)", g_gateReasonNow ? g_gateReasonNow : '?');
     else
         ImGui::Text("Context: GAMEPLAY");
-    char k1[64], k2[64];
-    ImGui::TextDisabled("%s menu | %s fix | ESC close", VkName(g_cfg.menuHotkey, k1, sizeof(k1)),
-                        VkName(g_cfg.fixToggleHotkey, k2, sizeof(k2)));
 }
 
 // Builds the menu window. Returns true if the user closed it.
@@ -8258,7 +8747,7 @@ static bool OverlayBuildMenu()
     }
 
     // Fixed width, automatic height up to the display height minus a margin.
-    const float winW = 470.0f * s; // v1.4.6: wide enough for all tab labels
+    const float winW = 500.0f * s; // v1.4.7-beta4: six tabs, labels never truncated
     const float maxH = Max(200.0f * s, io.DisplaySize.y - 80.0f * s);
     if (g_ov.firstLayout)
     {
@@ -8332,6 +8821,7 @@ static bool OverlayBuildMenu()
         {
         case TAB_PERF:    MenuTabPerf(s); break;
         case TAB_DISPLAY: MenuTabDisplay(); break;
+        case TAB_PATCHFIX: MenuTabPatchFix(s); break;
         case TAB_HOTKEYS: MenuTabHotkeys(s); break;
         case TAB_INFO:    MenuTabInfo(); break;
         default:          MenuTabFix(); break;
@@ -8415,6 +8905,16 @@ static void OverlayBuildFpsOsd()
     {
         ImGui::Text("%.0f FPS  %.1f ms  1%% %.0f", static_cast<double>(g_perfFps), static_cast<double>(g_perfMs),
                     static_cast<double>(g_perfLow1));
+        if (g_cfg.showFrameGraph && g_perfPlotCount > 1) // v1.4.7-beta4
+        {
+            const float yMax = (g_cfg.fpsLimit > 0) ? 2000.0f / static_cast<float>(g_cfg.fpsLimit) : 50.0f;
+            const float gw = Max(ImGui::GetItemRectSize().x, 200.0f * s);
+            ImGui::PushStyleColor(ImGuiCol_PlotLines, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.06f));
+            ImGui::PlotLines("##osd_ft", g_perfPlot, static_cast<int>(g_perfPlotCount), 0, nullptr, 0.0f, yMax,
+                             ImVec2(gw, 32.0f * s));
+            ImGui::PopStyleColor(2);
+        }
         if (g_cfg.perfTestHotkey || g_cfg.benchHotkey)
         {
             const LONG m = g_perfMode;
@@ -8773,6 +9273,9 @@ static void OnDeviceCreated(const char* api, HRESULT hr, IDXGIAdapter* pAdapter,
                             ID3D11DeviceContext** ppImmediateContext, void* caller) // v1.4.7: caller
 {
     ID3D11Device* dev = (SUCCEEDED(hr) && ppDevice) ? *ppDevice : nullptr;
+
+    if (dev)
+        RelayoutInstall(); // v1.4.7-beta4: once, game code is running by now
 
     // v1.4.7: caller module of the creation, always recorded for the crash report.
     char callerStr[160];
@@ -9210,6 +9713,199 @@ extern "C" HRESULT WINAPI Proxy_D3D11CreateDeviceAndSwapChain(
 }
 
 // =============================================================================
+//  ASI MODE (v1.4.7-beta4, restored from v1.4.5): the same binary renamed to
+//  TR_HUD_Fix.asi and loaded by an ASI loader. No exports are used; instead
+//  D3D11CreateDevice* of the loaded d3d11.dll are hooked via the Windows
+//  hotpatch prolog. Fallback: dummy device on a worker thread -> its context
+//  vtable (shared per class with the game's context).
+// =============================================================================
+static HMODULE g_asiD3d = nullptr;
+static void* volatile g_asiOrigCreateDevice = nullptr;             // func + 2
+static void* volatile g_asiOrigCreateDeviceAndSwapChain = nullptr; // func + 2
+
+static HRESULT WINAPI AsiHook_D3D11CreateDevice(IDXGIAdapter* pAdapter, D3D_DRIVER_TYPE DriverType, HMODULE Software,
+                                                UINT Flags, const D3D_FEATURE_LEVEL* pFeatureLevels,
+                                                UINT FeatureLevels, UINT SDKVersion, ID3D11Device** ppDevice,
+                                                D3D_FEATURE_LEVEL* pFeatureLevel,
+                                                ID3D11DeviceContext** ppImmediateContext)
+{
+    void* const caller = _ReturnAddress();
+    return DoCreateDevice(reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(g_asiOrigCreateDevice), "D3D11CreateDevice[asi]",
+                          pAdapter, DriverType, Software, Flags, pFeatureLevels, FeatureLevels, SDKVersion, ppDevice,
+                          pFeatureLevel, ppImmediateContext, caller);
+}
+
+static HRESULT WINAPI AsiHook_D3D11CreateDeviceAndSwapChain(
+    IDXGIAdapter* pAdapter, D3D_DRIVER_TYPE DriverType, HMODULE Software, UINT Flags,
+    const D3D_FEATURE_LEVEL* pFeatureLevels, UINT FeatureLevels, UINT SDKVersion,
+    const DXGI_SWAP_CHAIN_DESC* pSwapChainDesc, IDXGISwapChain** ppSwapChain, ID3D11Device** ppDevice,
+    D3D_FEATURE_LEVEL* pFeatureLevel, ID3D11DeviceContext** ppImmediateContext)
+{
+    void* const caller = _ReturnAddress();
+    return DoCreateDeviceAndSwapChain(
+        reinterpret_cast<PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN>(g_asiOrigCreateDeviceAndSwapChain),
+        "D3D11CreateDeviceAndSwapChain[asi]", pAdapter, DriverType, Software, Flags, pFeatureLevels, FeatureLevels,
+        SDKVersion, pSwapChainDesc, ppSwapChain, ppDevice, pFeatureLevel, ppImmediateContext, caller);
+}
+
+// Windows hotpatch: function starts with 8B FF (mov edi,edi) and is preceded
+// by 5 bytes of CC/90 padding. Write "E9 rel32" (jmp hook) into the padding,
+// then atomically replace 8B FF with EB F9 (jmp short -7). The original is
+// reached via func + 2. Returns false (nothing modified) if not hotpatchable.
+static bool HotpatchInstall(void* target, void* hook, void* volatile* origOut, char* why, size_t whyCap)
+{
+    unsigned char* p = static_cast<unsigned char*>(target);
+    unsigned char pre[7] = {};
+    if (!SafeCopy(pre, p - 5, sizeof(pre)))
+    {
+        _snprintf_s(why, whyCap, _TRUNCATE, "prolog not readable");
+        return false;
+    }
+    if (pre[5] == 0xEB && pre[6] == 0xF9)
+    {
+        _snprintf_s(why, whyCap, _TRUNCATE, "already hotpatched by another module");
+        return false;
+    }
+    if (pre[5] != 0x8B || pre[6] != 0xFF)
+    {
+        _snprintf_s(why, whyCap, _TRUNCATE, "no mov edi,edi prolog (bytes %02X %02X)", pre[5], pre[6]);
+        return false;
+    }
+    for (int i = 0; i < 5; ++i)
+    {
+        if (pre[i] != 0xCC && pre[i] != 0x90)
+        {
+            _snprintf_s(why, whyCap, _TRUNCATE, "no 5-byte CC/90 padding before function");
+            return false;
+        }
+    }
+
+    DWORD oldProt = 0;
+    if (!VirtualProtect(p - 5, 7, PAGE_EXECUTE_READWRITE, &oldProt))
+    {
+        _snprintf_s(why, whyCap, _TRUNCATE, "VirtualProtect failed (err %lu)", GetLastError());
+        return false;
+    }
+
+    *origOut = p + 2; // must be valid before the jump becomes reachable
+
+    const INT32 rel = static_cast<INT32>(reinterpret_cast<INT_PTR>(hook) - reinterpret_cast<INT_PTR>(p));
+    p[-5] = 0xE9;
+    memcpy(p - 4, &rel, sizeof(rel));
+    FlushInstructionCache(GetCurrentProcess(), p - 5, 5);
+
+    SHORT expected = 0, replacement = 0;
+    const unsigned char jmpShort[2] = { 0xEB, 0xF9 };
+    memcpy(&expected, pre + 5, 2);
+    memcpy(&replacement, jmpShort, 2);
+    const SHORT prev = _InterlockedCompareExchange16(reinterpret_cast<volatile SHORT*>(p), replacement, expected);
+
+    DWORD dummy = 0;
+    VirtualProtect(p - 5, 7, oldProt, &dummy);
+    FlushInstructionCache(GetCurrentProcess(), p - 5, 7);
+
+    if (prev != expected)
+    {
+        *origOut = nullptr;
+        _snprintf_s(why, whyCap, _TRUNCATE, "prolog changed concurrently");
+        return false;
+    }
+    _snprintf_s(why, whyCap, _TRUNCATE, "ok");
+    return true;
+}
+
+// Fallback: create a throw-away device on a worker thread (never inside
+// DllMain), hook its immediate-context vtable and release everything again.
+static DWORD WINAPI AsiFallbackWorker(LPVOID)
+{
+    t_createDepth = 1; // our own dummy device must not be treated as the game's device
+    LateInit();
+
+    PFN_D3D11_CREATE_DEVICE create =
+        g_asiD3d ? reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(GetProcAddress(g_asiD3d, "D3D11CreateDevice")) : nullptr;
+    if (!create)
+    {
+        Log("[ASI] fallback: D3D11CreateDevice not found - no hooks");
+        t_createDepth = 0;
+        return 0;
+    }
+
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    D3D_FEATURE_LEVEL fl = static_cast<D3D_FEATURE_LEVEL>(0);
+    const char* driver = "HARDWARE";
+    HRESULT hr = create(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, &fl, &ctx);
+    if (FAILED(hr))
+    {
+        Log("[ASI] fallback: dummy HARDWARE device failed hr=0x%08lX, trying WARP", static_cast<unsigned long>(hr));
+        driver = "WARP";
+        hr = create(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, &fl, &ctx);
+    }
+    if (SUCCEEDED(hr) && ctx)
+    {
+        Log("[ASI] fallback: dummy %s device %p FL=0x%X created", driver, static_cast<void*>(dev),
+            static_cast<unsigned>(fl));
+        InstallContextHooks(ctx, "ASI fallback dummy device");
+    }
+    else
+    {
+        Log("[ASI] fallback: dummy device creation failed hr=0x%08lX - no hooks", static_cast<unsigned long>(hr));
+    }
+    if (ctx)
+        ctx->Release();
+    if (dev)
+        dev->Release();
+    t_createDepth = 0;
+    return 0;
+}
+
+static void AsiInstall()
+{
+    // Regular search order: picks up a DXVK/ReShade d3d11.dll in the game
+    // folder if present, otherwise the system DLL. Never freed.
+    g_asiD3d = LoadLibraryW(L"d3d11.dll");
+    if (!g_asiD3d)
+    {
+        Log("[ASI] LoadLibrary(d3d11.dll) failed (err %lu) - nothing hooked", GetLastError());
+        return;
+    }
+    wchar_t modPath[1024] = {};
+    char u8[4096];
+    GetModuleFileNameW(g_asiD3d, modPath, ARRAYSIZE(modPath));
+    Log("[ASI] d3d11 module %p: %s", static_cast<void*>(g_asiD3d), ToUtf8(modPath, u8, sizeof(u8)));
+    if (g_asiD3d == g_hSelf)
+    {
+        Log("[ASI] d3d11.dll resolves to this module - nothing hooked");
+        return;
+    }
+
+    void* fCD = reinterpret_cast<void*>(GetProcAddress(g_asiD3d, "D3D11CreateDevice"));
+    void* fCDSC = reinterpret_cast<void*>(GetProcAddress(g_asiD3d, "D3D11CreateDeviceAndSwapChain"));
+
+    char why1[128] = "export not found";
+    char why2[128] = "export not found";
+    const bool ok1 = fCD && HotpatchInstall(fCD, reinterpret_cast<void*>(&AsiHook_D3D11CreateDevice),
+                                            &g_asiOrigCreateDevice, why1, sizeof(why1));
+    const bool ok2 = fCDSC && HotpatchInstall(fCDSC, reinterpret_cast<void*>(&AsiHook_D3D11CreateDeviceAndSwapChain),
+                                              &g_asiOrigCreateDeviceAndSwapChain, why2, sizeof(why2));
+    Log("[ASI] hotpatch D3D11CreateDevice@%p: %s", fCD, why1);
+    Log("[ASI] hotpatch D3D11CreateDeviceAndSwapChain@%p: %s", fCDSC, why2);
+
+    if (ok1 && ok2)
+    {
+        Log("[ASI] method: hotpatch (device creation is intercepted)");
+        return;
+    }
+
+    Log("[ASI] method: dummy-device vtable fallback (worker thread)%s", (ok1 || ok2) ? " + partial hotpatch" : "");
+    HANDLE th = CreateThread(nullptr, 0, AsiFallbackWorker, nullptr, 0, nullptr);
+    if (th)
+        CloseHandle(th); // fire and forget - never wait inside DllMain
+    else
+        Log("[ASI] CreateThread failed (err %lu)", GetLastError());
+}
+
+// =============================================================================
 //  Log header
 // =============================================================================
 typedef LONG (WINAPI* TRHF_PFN_RtlGetVersion)(PRTL_OSVERSIONINFOW);
@@ -9222,7 +9918,8 @@ static void WriteHeader()
     Log("==== TR2013 HUD Fix+ v%s - %s ====", kVersion, TRHF_Marker);
     Log("Build target : %s, compiled %s %s", kBuildTarget, __DATE__, __TIME__);
     Log("Module       : %s", ToUtf8(g_selfPath, u8, sizeof(u8)));
-    Log("Mode         : PROXY (d3d11.dll exports)");
+    Log("Mode         : %s", g_asiMode ? "ASI (loaded as .asi, in-memory D3D11CreateDevice hooks)"
+                                           : "PROXY (d3d11.dll exports)");
 
     wchar_t exe[1024] = {};
     GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
@@ -9260,6 +9957,8 @@ static void WriteHeader()
         "(menus are never modified)",
         static_cast<double>(g_cfg.hudLayerTol), static_cast<double>(g_cfg.promptLayerTol), g_cfg.menuMinSceneDraws,
         static_cast<double>(g_cfg.menuLargeScale), g_cfg.menuHoldFrames);
+    Log("  [Fix] RelayoutEveryFrame=%d (per-frame HUD layout as in build 743; the matrix rules below are only "
+        "the fallback)", g_cfg.relayoutEveryFrame ? 1 : 0);
     Log("  [Fix] FixPrompt=%d PromptLayerW=%.1f PromptShift=(%.5f,%.5f) HudLayerW=%.1f", g_cfg.fixPrompt ? 1 : 0,
         static_cast<double>(g_cfg.promptLayerW), static_cast<double>(g_cfg.promptShiftX),
         static_cast<double>(g_cfg.promptShiftY), static_cast<double>(g_cfg.hudLayerW));
@@ -9308,7 +10007,8 @@ static void WriteHeader()
         "w = layer w (c3.w, 0.1), gate = menu gate state at the draw (always game), bb = last known back buffer "
         "WxH, cnt = index/vertex count, anchor/scale as sent by the game, rule = fix rule applied to that draw "
         "(U popup, u popup carry-over, O popup at origin, S salvage, P prompt, B backdrop), drawn = anchor after "
-        "correction; summary every 10 min");
+        "correction; [INV] rest = element at rest (same anchor in 60 draws, max. 6 per element type); "
+        "summary every 10 min");
 }
 
 // =============================================================================
@@ -9332,6 +10032,12 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvRe
                            reinterpret_cast<LPCWSTR>(&DllMain), &pinned);
 
         InitPaths();
+        {
+            // v1.4.7-beta4: ASI mode when this module was loaded as *.asi (ASI loader).
+            wchar_t me[MAX_PATH] = {};
+            const DWORD nm = GetModuleFileNameW(g_hSelf, me, MAX_PATH);
+            g_asiMode = nm >= 4 && nm < MAX_PATH && _wcsicmp(me + nm - 4, L".asi") == 0;
+        }
         ReadIni();
         AcquireInstance();
         g_fixInfra = g_cfg.enableFix != 0 || g_cfg.menuHotkey != 0 || g_cfg.enableLogging != 0; // watchdog needs shadows
@@ -9352,6 +10058,8 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvRe
             const PVOID veh = AddVectoredExceptionHandler(0, CrashVeh);
             if (g_logOn)
                 Log("[DIAG] crash diagnostics %s (log rotated to tr_hud_fix.prev.log)", veh ? "installed" : "FAILED");
+            if (g_asiMode)
+                AsiInstall(); // v1.4.7-beta4
         }
         // Inactive instance (another TR_HUD_Fix already loaded): the proxy
         // still forwards all exports, but installs no hooks and writes no log.

@@ -6,7 +6,7 @@ Unofficial, multiplayer-safe community fix for HUD bugs in **Tomb Raider (2013) 
 
 Before this fix, the only workaround was to downgrade to Steam build 743, and that is not possible on Epic.
 
-Current version: **1.4.6**
+Current version: **1.4.6**. Test build: **1.4.7-beta4** (pre-release; fixes the root cause, see [How it works](#how-it-works)).
 
 ## Supported game version
 
@@ -29,6 +29,8 @@ Version history (from the official Steam patch notes): Patch 829.0 (18 Oct 2021)
 
 Fixes are applied during gameplay only; menus are never modified.
 
+All four have one cause: since patch 829 each HUD element runs its screen layout only on its first two frames, so elements created before the layout settles keep a wrong position. Since 1.4.7-beta4 the fix removes that cause, so every HUD element is placed by the game itself again, as in build 743, at any resolution and aspect ratio. Older versions corrected the listed elements one by one.
+
 1. **Off-screen notifications.** Notifications at the bottom right (weapon upgrade, skill point, "find a base camp", tomb and map popups, ...) are pushed partly off-screen.
 2. **Popups and prompts at the origin.** Notifications and interaction prompts ("PRESS [E] ...") are sometimes drawn at the HUD origin in the top-left corner. They are moved back to their original place.
 3. **Black stain.** When you pick up ammo or salvage, the background of the pickup notification is sometimes drawn at the wrong position and shows up as a dark stain at the top of the screen.
@@ -38,9 +40,10 @@ Fixes are applied during gameplay only; menus are never modified.
 
 ![TR2013 HUD Fix+ settings overlay](branding/graphics/tr2013-hudfix_menu.gif)
 
-- **In-game menu** (Dear ImGui, **INSERT**): adjust all settings live and save them to `tr_hud_fix.ini`.
-- **Quick toggle:** **F9** switches the fix on or off for comparison.
-- **FPS limiter and FPS overlay**, with frame time statistics and a graph.
+- **In-game menu** (Dear ImGui, **INSERT**): adjust all settings live and save them to `tr_hud_fix.ini`. Tabs since 1.4.7-beta4: HUD, FPS, DISPLAY, PATCHFIX, KEYS, INFO.
+- **Quick toggle:** **F9** switches the fix on or off for comparison. With the root cause fix (1.4.7-beta4) the change shows on HUD elements that appear after the switch; elements already on screen keep their position.
+- **FPS limiter and FPS overlay**, with frame time statistics and a graph (since 1.4.7-beta4 also in the overlay: `ShowFrameGraph=1`).
+- **PatchFix settings** (1.4.7-beta4): if [PatchFix](https://github.com/playday3008/PatchFix) by PlayDay is installed, the PATCHFIX tab shows its camera shake, field of view, ultrawide cutscene and frame cap options and writes them to its ini.
 - **Borderless window and flip model** (experimental, need a game restart).
 - **Low-memory warning:** the game is a 32-bit program (about 4 GB of address space). When it runs low, a notice asks you to save and restart; the PERFORMANCE tab shows an address space bar. `[Memory]` in `tr_hud_fix.ini`.
 - **Hotkey rebinding** in the menu or in `tr_hud_fix.ini`, as key names (`F9`, `INSERT`, `PAGE UP`, `NUM 5`, ...) or virtual-key codes (`MenuHotkey=0` disables the menu completely).
@@ -57,6 +60,16 @@ Fixes are applied during gameplay only; menus are never modified.
 That's it: **the fix is active right away, all corrections are on by default.** No setup is needed; the settings menu (**INSERT**) is optional, and **F9** turns the fix off and on for comparison.
 
 To use it together with DXVK, ReShade or another `d3d11.dll`, rename the existing file to `d3d11_orig.dll` (or `dxvk_d3d11.dll` for DXVK) before copying, or set `ProxyDll=<file name>` in `tr_hud_fix.ini`. The fix then loads it automatically (chain loading).
+
+### Optional: as an ASI plugin (1.4.7-beta4)
+
+The same file also works as an ASI plugin, for example next to other ASI mods such as PatchFix:
+
+1. Put the **x86** Ultimate ASI Loader ([ThirteenAG/Ultimate-ASI-Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases), `Ultimate-ASI-Loader.zip`) into the game folder as `version.dll`.
+2. Rename `d3d11.dll` to `TR_HUD_Fix.asi` and put it next to `tr_hud_fix.ini` in the game folder. Do not keep a `d3d11.dll` of the fix there as well.
+3. If the menu (**INSERT**) does not open and no log is written, rename the loader from `version.dll` to `wininet.dll`. On some systems Windows applies built-in compatibility fixes to `TombRaider.exe` that load `version.dll` and `winmm.dll` from System32 first, so a loader with those names never starts. `wininet.dll` is a supported loader name that is not affected.
+
+The INFO tab shows how the fix was loaded.
 
 ### Linux / Steam Deck (Proton)
 
@@ -84,15 +97,20 @@ Delete `d3d11.dll` and `tr_hud_fix.ini` from the game folder.
 | Untested, feedback welcome | Linux / Steam Deck via Proton (launch option `WINEDLLOVERRIDES="d3d11=n,b" %command%`, see [Install](#install)) |
 | Not supported | Native Linux version (OpenGL); Microsoft Store / Game Pass *Definitive Edition* (separate port) |
 | Not recommended | Special K (it hooks Direct3D 11 itself and may conflict) |
-| ASI loaders | Do not work with this game: `TombRaider.exe` loads `version.dll`, `winmm.dll` and `dinput8.dll` from System32. Use `d3d11.dll`. |
+| ASI loaders | Since 1.4.7-beta4 the fix also runs as `TR_HUD_Fix.asi`. Tested with Ultimate ASI Loader v10.1.2 as `wininet.dll`; as `version.dll` it did not start on the test system (see [Install](#optional-as-an-asi-plugin-147-beta4)). |
+| PatchFix (PlayDay) | Compatible by design (1.4.7-beta4): the fix detects it, leaves the HUD layout patch to it and shows its settings in the PATCHFIX tab. Not tested together yet. |
 
 If a future game update changes the HUD shaders, the fix simply does nothing (no crash).
 
 ## How it works
 
-`d3d11.dll` is a DirectX 11 proxy. It forwards to the system `d3d11.dll` (or a chained one) and hooks a few `ID3D11DeviceContext` functions. It recognises the affected HUD draws by their shader bytecode hashes. For those draws only, it binds a corrected copy of the HUD transform constant buffer. That copy lives in the fix's own dynamic buffer, so the game's memory is never written.
+`d3d11.dll` is a DirectX 11 proxy. It forwards to the system `d3d11.dll` (or a chained one) and hooks a few `ID3D11DeviceContext` functions. Loaded as `TR_HUD_Fix.asi`, it hooks `D3D11CreateDevice` in memory instead.
 
-`TombRaider.exe`, `steam_api.dll` and `EOSSDK-Win32-Shipping.dll` are never modified or patched, and no game files are changed.
+Up to 1.4.6 the fix recognised the affected HUD draws by their shader bytecode hashes and, for those draws only, bound a corrected copy of the HUD transform constant buffer from its own buffer. Since 1.4.7-beta4 this matrix correction is only a fallback.
+
+Since v1.4.7-beta4 the fix also removes the root cause. Since patch 829 each HUD element runs its screen layout only on its first two frames, so elements created before the layout settles keep a wrong position. The fix changes one byte of `TombRaider.exe` code in memory so the layout runs every frame again, as in build 743. The matrix correction above is only used when that spot is not found. `RelayoutEveryFrame=0` in the ini turns it off. If PatchFix is installed, it is detected and left alone. The cause and the patch location were found by PlayDay ([PatchFix](https://github.com/playday3008/PatchFix)).
+
+No game files are changed on disk. `steam_api.dll` and `EOSSDK-Win32-Shipping.dll` are not touched, on disk or in memory.
 
 ## Build
 
@@ -131,6 +149,7 @@ The log size is limited by `MaxLogMB` (default 50 MB).
 
 - TR2013 HUD Fix+: MIT, see [LICENSE](LICENSE).
 - Dear ImGui: MIT, © Omar Cornut, see `third_party/imgui/LICENSE.txt`.
+- HUD relayout (patch location and signature): from [PatchFix](https://github.com/playday3008/PatchFix), MIT License, Copyright (c) 2026 PlayDay.
 
 ---
 

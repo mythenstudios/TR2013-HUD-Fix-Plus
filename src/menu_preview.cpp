@@ -32,7 +32,7 @@ static const UINT kPvPerfFrames = 24;   // extra PERFORMANCE captures
 static const UINT kPvPerfStep   = 3;    // rendered frames per extra capture
 static const UINT kPvSimPerDraw = 4;    // simulated game frames per rendered frame (~38 ms)
 
-static const char* const kPvTabFile[TAB_COUNT] = { "fix", "performance", "display", "hotkeys", "info" };
+static const char* const kPvTabFile[TAB_COUNT] = { "hud", "performance", "display", "patchfix", "hotkeys", "info" };
 
 struct PvState
 {
