@@ -8,6 +8,8 @@ Before this fix, the only workaround was to downgrade to Steam build 743, and th
 
 Current version: **1.4.6**. Test build: **1.4.7-beta4** (pre-release; fixes the root cause, see [How it works](#how-it-works)).
 
+> **Thanks to PlayDay.** The root cause of the HUD bug and the exact place to fix it were found by PlayDay in [PatchFix](https://github.com/playday3008/PatchFix), an open-source plugin for Tomb Raider (2013) with further fixes (camera shake, field of view, ultrawide cutscenes, frame cap and more). Since 1.4.7-beta4 this fix uses that finding, and both mods work side by side.
+
 ## Supported game version
 
 **Tomb Raider (2013) / GOTY, current PC version: Patch 838, Steam build 9573671 (27 Sep 2022).** Tested on Steam.

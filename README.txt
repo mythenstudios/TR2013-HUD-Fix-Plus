@@ -1,6 +1,9 @@
 ===============================================================================
  TR2013 HUD Fix+ 1.4.7-beta4 (test build) - Tomb Raider (2013) / GOTY - HUD position fix
  Unofficial community fix. Not affiliated with Crystal Dynamics or Square Enix.
+ Thanks to PlayDay: the root cause of the HUD bug and the place to fix it were
+ found in PatchFix (https://github.com/playday3008/PatchFix, MIT).
+ Dank an PlayDay: Ursache und Fix-Stelle stammen aus PatchFix.
 ===============================================================================
 
 ENGLISH
