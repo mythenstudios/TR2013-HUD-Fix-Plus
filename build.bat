@@ -144,6 +144,7 @@ copy /y "build\d3d11.dll" "%REL%\d3d11.dll" >nul || goto :release_failed
 copy /y "README.txt" "%REL%\README.txt" >nul || goto :release_failed
 copy /y "LICENSE" "%REL%\licenses\TR_HUD_Fix_LICENSE.txt" >nul || goto :release_failed
 copy /y "third_party\imgui\LICENSE.txt" "%REL%\licenses\DearImGui_LICENSE.txt" >nul || goto :release_failed
+copy /y "third_party\patchfix\LICENSE.txt" "%REL%\licenses\PatchFix_LICENSE.txt" >nul || goto :release_failed
 rem End-user ini: analysis logging off (also disables the F10 capture).
 powershell -NoProfile -Command "$t=[IO.File]::ReadAllText('tr_hud_fix.ini') -replace '(?m)^EnableLogging=1','EnableLogging=0'; [IO.File]::WriteAllText('%REL%\tr_hud_fix.ini',$t,[Text.Encoding]::ASCII)" || goto :release_failed
 findstr /r /c:"^EnableLogging=0" "%REL%\tr_hud_fix.ini" >nul || goto :release_failed

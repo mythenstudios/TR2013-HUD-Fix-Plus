@@ -45,7 +45,7 @@ All four have one cause: since patch 829 each HUD element runs its screen layout
 - **FPS limiter and FPS overlay**, with frame time statistics and a graph (since 1.4.7-beta4 also in the overlay: `ShowFrameGraph=1`).
 - **PatchFix settings** (1.4.7-beta4): if [PatchFix](https://github.com/playday3008/PatchFix) by PlayDay is installed, the PATCHFIX tab shows its camera shake, field of view, ultrawide cutscene and frame cap options and writes them to its ini.
 - **Borderless window and flip model** (experimental, need a game restart).
-- **Low-memory warning:** the game is a 32-bit program (about 4 GB of address space). When it runs low, a notice asks you to save and restart; the PERFORMANCE tab shows an address space bar. `[Memory]` in `tr_hud_fix.ini`.
+- **Low-memory warning:** the game is a 32-bit program (about 4 GB of address space). When it runs low, a notice asks you to save and restart; the FPS tab shows an address space bar. `[Memory]` in `tr_hud_fix.ini`.
 - **Hotkey rebinding** in the menu or in `tr_hud_fix.ini`, as key names (`F9`, `INSERT`, `PAGE UP`, `NUM 5`, ...) or virtual-key codes (`MenuHotkey=0` disables the menu completely).
 - **Advanced sliders** for the bottom-right notification offset/scale are hidden by default (the values are calibrated); `ShowAdvanced=1` in `[Menu]` shows them.
 
@@ -59,7 +59,9 @@ All four have one cause: since patch 829 each HUD element runs its screen layout
 
 That's it: **the fix is active right away, all corrections are on by default.** No setup is needed; the settings menu (**INSERT**) is optional, and **F9** turns the fix off and on for comparison.
 
-To use it together with DXVK, ReShade or another `d3d11.dll`, rename the existing file to `d3d11_orig.dll` (or `dxvk_d3d11.dll` for DXVK) before copying, or set `ProxyDll=<file name>` in `tr_hud_fix.ini`. The fix then loads it automatically (chain loading).
+To use it together with DXVK or another `d3d11.dll`, rename the existing file to `d3d11_orig.dll` (or `dxvk_d3d11.dll` for DXVK) before copying, or set `ProxyDll=<file name>` in `tr_hud_fix.ini`. The fix then loads it automatically (chain loading).
+
+**ReShade:** install ReShade as `dxgi.dll` (the default for Direct3D 10/11/12) and keep that name. Do not rename it to `d3d11_orig.dll` or load it via `ProxyDll`, the game will not start. See [Known issues](#known-issues).
 
 ### Optional: as an ASI plugin (1.4.7-beta4)
 
@@ -93,7 +95,8 @@ Delete `d3d11.dll` and `tr_hud_fix.ini` from the game folder.
 | Status | Setups |
 |---|---|
 | Tested | Steam version; 16:9 (2560x1440, 1920x1080, 1280x720), 16:10 (1680x1050), 5:4 (1280x1024), 4:3 (1024x768, 800x600); exclusive fullscreen; Steam overlay. Test system: Windows 11 26H2, AMD Radeon RX 9070 XT (driver 26.11.1) |
-| Should work (untested) | Epic and GOG version; NVIDIA / Intel GPUs; Windows 10; ultrawide 21:9 / 32:9; ReShade or DXVK via chain loading (`d3d11_orig.dll` or `ProxyDll=`); common overlays |
+| Should work (untested) | Epic and GOG version; NVIDIA / Intel GPUs; Windows 10; ultrawide 21:9 / 32:9; DXVK via chain loading (`d3d11_orig.dll` or `ProxyDll=`); common overlays |
+| Known issues | ReShade (as `dxgi.dll`); some systems where the HUD corrections do not apply, see [Known issues](#known-issues) |
 | Untested, feedback welcome | Linux / Steam Deck via Proton (launch option `WINEDLLOVERRIDES="d3d11=n,b" %command%`, see [Install](#install)) |
 | Not supported | Native Linux version (OpenGL); Microsoft Store / Game Pass *Definitive Edition* (separate port) |
 | Not recommended | Special K (it hooks Direct3D 11 itself and may conflict) |
@@ -101,6 +104,23 @@ Delete `d3d11.dll` and `tr_hud_fix.ini` from the game folder.
 | PatchFix (PlayDay) | Compatible by design (1.4.7-beta4): the fix detects it, leaves the HUD layout patch to it and shows its settings in the PATCHFIX tab. Not tested together yet. |
 
 If a future game update changes the HUD shaders, the fix simply does nothing (no crash).
+
+## Known issues
+
+A test build is available: [v1.4.7-beta4](https://github.com/mythenstudios/TR2013-HUD-Fix-Plus/releases/tag/v1.4.7-beta4). It fixes the root cause of the HUD bug and contains all fixes below. Feedback welcome.
+
+**HUD corrections do not apply on some systems (1.4.6)**
+- On some systems the game places the HUD at a slightly different internal value (for example on ultrawide displays), so 1.4.6 does not recognize it. The menu (INSERT), the FPS limiter and the other features still work.
+- 1.4.7-beta4 no longer depends on that value: the game lays out the HUD itself again. Not yet confirmed on an affected system.
+- If this affects you, please post your `tr_hud_fix.log` (see [Diagnostics](#diagnostics)).
+
+**ReShade**
+- With 1.4.6 and ReShade installed as `dxgi.dll`, the game runs, but the HUD corrections may not apply. 1.4.7-beta2 and later contain a fix for this; with the root cause fix in beta4 it should no longer matter. Not yet confirmed with ReShade.
+- Renaming ReShade to `d3d11_orig.dll` or loading it via `ProxyDll` does not work, the game does not start. Chain loading is meant for DXVK; keep ReShade as `dxgi.dll`.
+
+**Startup crash on some Windows 10 systems (1.4.6)**
+- Fixed since the test build v1.4.7-beta1 (also in beta4).
+- With 1.4.6, ticking "Disable fullscreen optimizations" for `TombRaider.exe` (Properties > Compatibility) can help.
 
 ## How it works
 

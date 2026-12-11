@@ -1,5 +1,5 @@
 ===============================================================================
- TR2013 HUD Fix+ 1.4.6 - Tomb Raider (2013) / GOTY - HUD position fix
+ TR2013 HUD Fix+ 1.4.7-beta4 (test build) - Tomb Raider (2013) / GOTY - HUD position fix
  Unofficial community fix. Not affiliated with Crystal Dynamics or Square Enix.
 ===============================================================================
 
@@ -67,14 +67,16 @@ In-game controls:
   F9      quick toggle of the fix on/off (for comparison)
   ESC     close the menu
   The menu has tabs:
-    FIX          Enable fix, Backdrop (Off/Move/Hide), Fix prompt position,
-                 Fix popup in top-left, Salvage counter top-right
-                 (with ShowAdvanced=1 in the ini also: POPUP Offset X/Y, Scale)
-    PERFORMANCE  FPS limit, FPS overlay, frame time statistics and graph,
-                 address space bar and low-memory warning on/off
+    HUD          HUD fix on/off and status of the per-frame HUD layout.
+                 Only if that is not available (unknown game build): the
+                 fallback options Backdrop, prompt, popup, salvage counter
+    FPS          FPS limit, FPS overlay (optionally with frame time graph),
+                 live frame times, address space bar, low-memory warning
     DISPLAY      Borderless, Flip model, Allow tearing (need a game restart)
-    HOTKEYS      change keys (Change / Clear)
-    INFO         version, resolution, statistics
+    PATCHFIX     settings of PatchFix by PlayDay, if it is installed
+                 (camera shake, field of view, ultrawide cutscenes, frame cap)
+    KEYS         change keys (Change / Clear)
+    INFO         version, how the fix was loaded, resolution, memory
   "Reset to defaults" and "Save to ini" are always visible at the bottom.
 
 Performance / FPS:
@@ -97,7 +99,7 @@ Notes:
     needed and press "Save to ini" (or edit ShiftNdcX in the ini).
   - Windows display scaling (DPI) does not cause this bug; no DPI settings are
     required.
-  - Hotkeys can be changed in the menu (HOTKEYS) or in tr_hud_fix.ini
+  - Hotkeys can be changed in the menu (KEYS) or in tr_hud_fix.ini
     (MenuHotkey, ToggleHotkey) as key names (F9, INSERT, PAGE UP, NUM 5 ...)
     or virtual-key codes. MenuHotkey=0 disables the menu completely.
 
@@ -233,14 +235,16 @@ Tasten im Spiel:
   F9      Fix schnell ein/aus (zum Vergleichen)
   ESC     Menue schliessen
   Das Menue (englisch) hat Reiter:
-    FIX          Enable fix, Backdrop (Off/Move/Hide), Fix prompt position,
-                 Fix popup in top-left, Salvage counter top-right
-                 (mit ShowAdvanced=1 in der ini auch: POPUP Offset X/Y, Scale)
-    PERFORMANCE  FPS-Begrenzung, FPS-Anzeige, Frametime-Statistik und Graph,
-                 Adressraum-Balken und Speicher-Warnung an/aus
+    HUD          HUD-Fix an/aus und Status des Per-Frame-HUD-Layouts.
+                 Nur wenn das nicht verfuegbar ist (unbekannter Spielstand):
+                 die Ersatz-Optionen Backdrop, Prompt, Popup, Bergungsgut
+    FPS          FPS-Begrenzung, FPS-Anzeige (wahlweise mit Frametime-Graph),
+                 Live-Frametimes, Adressraum-Balken, Speicher-Warnung
     DISPLAY      Randlos, Flip-Modell, Tearing (erst nach Spiel-Neustart)
-    HOTKEYS      Tasten aendern (Change / Clear)
-    INFO         Version, Aufloesung, Statistik
+    PATCHFIX     Einstellungen von PatchFix (PlayDay), falls installiert
+                 (Kamera-Wackeln, Sichtfeld, Ultrawide-Cutscenes, Frame-Cap)
+    KEYS         Tasten aendern (Change / Clear)
+    INFO         Version, Ladeart, Aufloesung, Speicher
   "Reset to defaults" und "Save to ini" sind unten immer sichtbar.
 
 Leistung / FPS:
@@ -264,7 +268,7 @@ Hinweise:
     in der ini aendern).
   - Die Windows-Anzeigeskalierung (DPI) ist nicht die Ursache dieses Fehlers;
     es sind keine DPI-Einstellungen noetig.
-  - Tasten koennen im Menue (HOTKEYS) oder in tr_hud_fix.ini geaendert
+  - Tasten koennen im Menue (KEYS) oder in tr_hud_fix.ini geaendert
     werden (MenuHotkey, ToggleHotkey) - als Tastenname (F9, EINFG/INSERT,
     BILDAUF/PAGE UP, NUM 5 ...) oder Virtual-Key-Code. MenuHotkey=0 schaltet
     das Menue ab.
