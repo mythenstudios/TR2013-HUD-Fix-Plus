@@ -1,22 +1,39 @@
 // =============================================================================
-//  TR2013 HUD Fix+ (TR_HUD_Fix) - Tomb Raider (2013) multiplayer-safe HUD position fix
+//  TR2013 HUD Fix+ (TR_HUD_Fix) v1.4.7 - Tomb Raider (2013) multiplayer-safe
+//  HUD position fix
 //
-//  Single target: build\d3d11.dll (proxy, exports via src\exports.def). The
-//  former ASI variant was removed (ASI loaders cannot load into TombRaider.exe).
+//  One binary, two ways to load it (detected at run time from the module name):
+//    * build\d3d11.dll as d3d11.dll proxy (exports via src\exports.def).
+//    * The same file renamed to TR_HUD_Fix.asi, loaded by the Ultimate ASI
+//      Loader (named wininet.dll for this game). ASI mode hotpatches
+//      D3D11CreateDevice / D3D11CreateDeviceAndSwapChain of the d3d11.dll found
+//      by the regular search order in memory (fallback: vtable hooks via a
+//      dummy device created on a worker thread).
 //
 //  Architecture:
+//    * Root cause fix (RelayoutEveryFrame=1): the game lays out the HUD every
+//      frame again, as build 743 did - exactly one byte of TombRaider.exe code
+//      is changed in memory (jge -> jo at the patch-829 layout gate; found by
+//      PlayDay, PatchFix, MIT). If PatchFix (TR.2013.PatchFix.asi) is loaded,
+//      the gate is left to it and our byte is never written.
+//    * Lean mode (LeanHooks=1): while the per-frame relayout is active (ours or
+//      PatchFix's) all ID3D11DeviceContext hooks are removed and the game calls
+//      D3D11 natively (no FPS cost). They are re-installed automatically for
+//      the fallback correction or an F10 capture.
 //    * Proxy + chain loading: D3D11CreateDevice* are forwarded to ProxyDll
 //      (ini), d3d11_orig.dll / dxvk_d3d11.dll, or the system d3d11.dll; all
 //      other exports are lazily resolved pass-through stubs.
-//    * ID3D11DeviceContext vtable hooks per table, with draw-entry "re-arm"
-//      (the D3D11 runtime rewrites its own draw entries). Device hooks keep a
-//      shader-bytecode hash registry; DXGI hooks provide Present/frame
-//      boundaries, the FPS limiter and the [Display] options.
-//    * Fix rules (gameplay only, at most one per HUD draw): P prompt, U popup
-//      group, u popup carry-over, O popup at the stage origin, S salvage
-//      counter, B backdrop. A menu gate (G1/G2/G3) disables all rules in menus.
-//      Corrections are written into OUR OWN dynamic 192-byte constant buffer,
-//      bound for exactly one draw - game memory is never modified.
+//    * ID3D11DeviceContext vtable hooks per table (when not lean), with
+//      draw-entry "re-arm" (the D3D11 runtime rewrites its own draw entries).
+//      Device hooks keep a shader-bytecode hash registry; DXGI hooks provide
+//      Present/frame boundaries, the FPS limiter and the [Display] options.
+//    * Matrix correction - fallback only (gate not found or
+//      RelayoutEveryFrame=0). Rules (gameplay only, at most one per HUD draw):
+//      P prompt, U popup group, u popup carry-over, O popup at the stage
+//      origin, S salvage counter, B backdrop. A menu gate (G1/G2/G3) disables
+//      all rules in menus. Corrections are written into OUR OWN dynamic
+//      192-byte constant buffer, bound for exactly one draw on the context it
+//      was created for - game memory is never modified by the rules.
 //    * Dear ImGui in-game menu / FPS overlay (initialised and window subclass
 //      installed only on first use).
 //    * Diagnostics (log, F10 capture, watchdog, [INV], [MEM]) run only with
@@ -36,34 +53,20 @@
 //      address-space walk from the Present hook (max. 64 VirtualQuery calls
 //      per frame, a new pass every 10 s), an ImGui toast when the 32-bit
 //      address space runs low (only if the overlay is already initialised).
-//    * v1.4.7-beta4: root cause fix - per-frame HUD relayout as in build 743:
-//      one byte of TombRaider.exe code in memory (jge -> jo at the patch-829
-//      layout gate; found by PlayDay, PatchFix, MIT). The matrix rules are the
-//      fallback when the gate is not found; PatchFix is detected and left alone.
-//    * v1.4.7-beta3: [INV] rest - final on-screen position of each HUD element
-//      (anchor drawn 60 times unchanged), logging only.
-//    * v1.4.7-beta2: ReShade/wrapper fix - a read-only context table shared by
-//      several contexts no longer drops the own CB when another context
-//      (e.g. the EOS overlay's device) registers on it; the CB is only used on
-//      the context it was created for. A failed Map of the own CB is logged.
-//    * v1.4.7-test3: [G2] notes time-throttled (1 / 2 s, max. 300).
-//    * v1.4.7-test2: [G2] notes only with a 3D scene, 100-unit buckets; G2
-//      watchdog is a repeated note (main menu also counts).
-//    * v1.4.7-test1 (diagnostic test build): probe swapchains (<= 64x64, e.g.
-//      a 2x2 capability check by an overlay) are passed through untouched -
-//      no hooks, not used as game swapchain, no fix CB. Caller module of every
-//      device/swapchain creation is recorded (log + crash event ring). Draw
-//      path no longer calls a foreign entry Rearm left alone (recursion).
-//      Diagnostics: ClassOrig fallbacks, [G2] foreign-layer notes, G2 gameplay
-//      watchdog, [STAT] 10 s counters, crash report with code bytes, stack
-//      scan and module versions.
+//    * Other v1.4.7 changes: probe swapchains (<= 64x64, e.g. an overlay's
+//      capability check) are passed through untouched; ReShade/wrapper fix
+//      for context tables shared by several contexts; caller module of every
+//      device/swapchain creation recorded; diagnostics ([INV] HUD inventory,
+//      [G2] notes, [STAT] counters, extended crash report) - logging only.
 //
 //  Multiplayer rule: the files TombRaider.exe, steam_api.dll and
 //  EOSSDK-Win32-Shipping.dll are NEVER modified on disk, and steam_api.dll /
 //  EOSSDK are never touched in memory either (no IAT hooks in the game EXE).
-//  Since v1.4.7-beta4 exactly one byte of TombRaider.exe code is changed in
-//  memory (per-frame HUD relayout, RelayoutEveryFrame=0 turns it off); apart
-//  from that only D3D11/DXGI object vtables are patched.
+//  Since v1.4.7 exactly one byte of TombRaider.exe code is changed in memory
+//  (per-frame HUD relayout, RelayoutEveryFrame=0 turns it off; never written
+//  while PatchFix is loaded); apart from that only D3D11/DXGI object vtables
+//  and, in ASI mode, the two D3D11CreateDevice* entry points of d3d11.dll are
+//  patched.
 //
 //  Build: x86 only, cl /O2 /MT /std:c++17 /EHsc /W4 (Dear ImGui: /O1; the
 //  IMGUI_DISABLE_* defines in build.bat must match for all translation
@@ -120,7 +123,7 @@
 extern "C" const char TRHF_Marker[] = "TR_HUD_Fix_Marker_v1";
 #pragma comment(linker, "/INCLUDE:_TRHF_Marker")
 
-static const char* const kVersion = "1.4.7-beta4"; // v1.4.7: public test build
+static const char* const kVersion = "1.4.7"; // v1.4.7: stable
 
 static const char* const kBuildTarget = "d3d11.dll proxy / .asi plugin (same binary)";
 
@@ -313,6 +316,8 @@ struct Config
     float    backdropY          = 0.9306f;
     // v1.4.7-beta4: per-frame HUD relayout (one byte in TombRaider.exe code, in memory only)
     bool     relayoutEveryFrame = true;
+    // v1.4.7-beta5: context hooks off while the per-frame layout is active (lean)
+    bool     leanHooks          = true;
     // Prompt layer ("Press [E]" prompts left at the stage origin), v1.1.2
     bool     fixPrompt          = true;
     float    promptLayerW       = 12313.5f;  // c3.w of the prompt layer
@@ -1192,6 +1197,7 @@ static void ReadIni()
 
     // Prompt layer fix
     g_cfg.relayoutEveryFrame = GetPrivateProfileIntW(L"Fix", L"RelayoutEveryFrame", 1, g_iniPath) != 0;
+    g_cfg.leanHooks = GetPrivateProfileIntW(L"Fix", L"LeanHooks", 1, g_iniPath) != 0; // v1.4.7-beta5
     g_cfg.fixPrompt   = GetPrivateProfileIntW(L"Fix", L"FixPrompt", 1, g_iniPath) != 0;
     g_cfg.promptLayerW = ReadIniFloat(L"Fix", L"PromptLayerW", 12313.5f);
     g_cfg.promptShiftX = Min(Max(ReadIniFloat(L"Fix", L"PromptShiftNdcX", 0.99844f), -2.0f), 2.0f);
@@ -1820,12 +1826,51 @@ static UINT          g_tableEvict = 0;          // protected by g_hookLock
 static void*         g_hookByIdx[VT_COUNT] = {}; // filled before the first patch
 static bool          g_rearmOn = false;         // RearmDrawHooks && (EnableLogging || EnableFix)
 static thread_local HookedTable* t_lastTable = nullptr;
-// v1.4.3 performance A/B test (PerfTestHotkey): 0 = all context hooks,
-// 1 = draw hooks removed (runtime draws run natively, no re-arm),
-// 2 = all context hooks removed (pure pass-through). Fix inactive in 1 and 2.
+// v1.4.3 performance A/B test (PerfTestHotkey): 0 = normal (v1.4.7-beta5: lean
+// controller decides, see LeanTick), 1 = draw hooks removed (runtime draws run
+// natively, no re-arm), 2 = all context hooks removed (pure pass-through).
+// Fix inactive in 1 and 2.
 static volatile LONG g_perfMode = 0;
 // v1.4.3 test modes 3..7: all context hooks off except one group.
-static const LONG kPerfModes = 11; // 8..10: only Map / Unmap / UpdateSubresource
+// 8..10: only Map / Unmap / UpdateSubresource. v1.4.7-beta5: 11 = all hooks
+// forced on (the old meaning of mode 0, lean controller off).
+static const LONG kPerfModes = 12;
+static const LONG kPerfAllHooks = 11;
+
+// v1.4.7-beta5 lean mode: while the per-frame HUD layout is active (ours,
+// PatchFix or another mod) the matrix fallback needs no context hooks. LeanTick
+// (game Present, render thread) then removes them from the game's immediate
+// context table - the game calls D3D11 natively. On the way out two phases:
+// DRAIN (only Unmap kept, so redirected maps still open get their copy-back),
+// then LEAN (no entry patched). Re-installed for the fallback or an F10 capture.
+enum LeanPhase : LONG { LP_HOOKED = 0, LP_DRAIN = 1, LP_LEAN = 2 };
+static volatile LONG g_leanPhase = LP_HOOKED;   // written ONLY under g_hookLock
+static volatile LONG g_ctxPassThrough = 0;      // 1 in DRAIN/LEAN: every context hook only forwards
+static volatile LONG g_rearmBlock = 0;          // 1 in DRAIN/LEAN and test modes 1..10
+static bool          g_leanInitDone = false;    // g_hookLock: lean decided at the first registration
+static const DWORD   kLeanEnterMs = 1000;       // entry debounce (stable wish)
+static const int     kLeanDrainMaxFrames = 3;   // DRAIN waits at most this many frames for open maps
+static const DWORD   kLeanBackoffMs = 5000;     // retry delay after a failed VirtualProtect
+static const DWORD   kLeanFlapWindowMs = 60000;
+static const UINT    kLeanFlapMax = 5;          // layout-related exits within the window -> stay hooked
+static const LONG    kLeanCapWaitMax = 120;     // F10: frames to wait for the re-hook (fail-safe)
+struct LeanCtl
+{
+    DWORD       wantSince;     // GetTickCount()|1 when lean became wanted, 0 = not wanted
+    int         drainFrames;
+    DWORD       exitTicks[8];  // ring of layout-related LEAN exits (flap guard)
+    UINT        exitPos;
+    bool        latchedHooked; // flapping: hooks stay installed for the session
+    LONG        hookedAtFrame; // g_frameCount when the hooks were (re)installed
+    bool        notFoundLogged;
+    bool        protFailLogged;
+    const char* lastReason;    // reason of the last switch (menu / log)
+    UINT        drainChanged;  // entries restored when DRAIN began (for the "[LEAN] on" line)
+    UINT        drainForeign;
+};
+static LeanCtl g_lean = { 0, 0, {}, 0, false, 0, false, false, nullptr, 0, 0 }; // render thread (game Present) only
+static volatile LONG g_leanCapWaitFrom = -1; // g_frameCount when an F10 capture began waiting, -1 = none
+static bool LeanCaptureReady(); // lean section (after PerfModeApply)
 enum { PG_DRAW = 0, PG_CB, PG_SHADER, PG_IA, PG_MAP, PG_RS, PG_COUNT };
 static const char* const kPerfGroupNames[PG_COUNT] = { "draw", "cb", "shader", "ia", "map", "rs" };
 // Calls per hook index (diagnostics, unsynchronised; render thread).
@@ -2022,7 +2067,8 @@ static __declspec(noinline) void RearmEntry(HookedTable* t, void** vtbl, UINT id
 // call (same thread as the runtime that may rewrite the table).
 static void Rearm(ID3D11DeviceContext* This)
 {
-    if (!g_rearmOn || g_perfMode != 0)
+    // v1.4.7-beta5: g_rearmBlock instead of g_perfMode != 0 (mode 11 must re-arm)
+    if (!g_rearmOn || g_rearmBlock)
         return;
     void** vtbl = *reinterpret_cast<void***>(This);
     HookedTable* t = FindTable(vtbl);
@@ -2593,7 +2639,8 @@ static void WatchSamplePresent(IDXGISwapChain* sc)
         InterlockedExchange(&g_watchSampling, 0);
         WatchShadowsClear();
     }
-    if (!g_cfg.watchSampleMs || !g_fixInfra || g_capActive || g_capPending)
+    // v1.4.7-beta5: no sample frames in lean (the draw/Map hooks are not installed)
+    if (!g_cfg.watchSampleMs || !g_fixInfra || g_capActive || g_capPending || g_leanPhase != LP_HOOKED)
         return;
     const DWORD now = GetTickCount();
     if (g_watchSampleTick && now - g_watchSampleTick < g_cfg.watchSampleMs)
@@ -2643,7 +2690,7 @@ static void OnPresent(IDXGISwapChain* sc)
                 EndCapture("CaptureFrames reached");
         }
     }
-    else if (g_capPending)
+    else if (g_capPending && LeanCaptureReady()) // v1.4.7-beta5: wait until lean re-installed the hooks
     {
         InterlockedExchange(&g_capPending, 0);
         StartCapture(true, sc);
@@ -3331,11 +3378,27 @@ static void FixShadowInvalidateLocked(const void* buf)
     }
 }
 
+// v1.4.7-beta5 lean: forgets every CB shadow (hooks re-installed after a
+// period without Map/Unmap/UpdateSubresource tracking - all copies are stale).
+static void FixShadowsClearAll()
+{
+    AcquireSRWLockExclusive(&g_fixLock);
+    for (UINT i = 0; i < kFixShadows; ++i)
+    {
+        g_fixShadows[i].buf = nullptr;
+        g_fixShadows[i].valid = false;
+        InterlockedExchange(&g_fixShadows[i].stamp, 0);
+    }
+    ReleaseSRWLockExclusive(&g_fixLock);
+}
+
 // v1.4.6: drops all open-map entries WITHOUT copy-back (HUD set cleared, perf
 // mode change) and invalidates their shadows. Map/Unmap pairs never span a
 // Present, so no legitimately open map is affected.
-static void FixMapsReset()
+// v1.4.7-beta5: returns the number of dropped entries (lean log line).
+static LONG FixMapsReset()
 {
+    LONG dropped = 0;
     AcquireSRWLockExclusive(&g_fixLock);
     for (UINT i = 0; i < kFixOpenMaps; ++i)
     {
@@ -3343,10 +3406,12 @@ static void FixMapsReset()
         {
             FixShadowInvalidateLocked(g_fixMaps[i].buf);
             g_fixMaps[i] = FixOpenMap{};
+            ++dropped;
         }
     }
     InterlockedExchange(&g_fixOpenCount, 0);
     ReleaseSRWLockExclusive(&g_fixLock);
+    return dropped;
 }
 
 // "HUD buffer set": buffers that were bound to VS slot 0 for a HUD draw. Only
@@ -3578,9 +3643,11 @@ static void CrashReportExtra()
     CrashLine("[CRASH] address space: committed %.0f MB, reserved %.0f MB, free %.0f MB, largest free block %.0f MB",
               static_cast<double>(as.committed) / mb, static_cast<double>(as.reserved) / mb,
               static_cast<double>(as.freeTotal) / mb, static_cast<double>(as.largestFree) / mb);
-    CrashLine("[CRASH] fix: stale map drops %ld, scratch guard hits %ld, open maps %ld, frame %ld, perf mode %ld",
+    CrashLine("[CRASH] fix: stale map drops %ld, scratch guard hits %ld, open maps %ld, frame %ld, perf mode %ld, "
+              "lean phase %ld", // v1.4.7-beta5: lean phase
               static_cast<LONG>(g_fixStaleDrops), static_cast<LONG>(g_scratchGuardHits),
-              static_cast<LONG>(g_fixOpenCount), static_cast<LONG>(g_frameCount), static_cast<LONG>(g_perfMode));
+              static_cast<LONG>(g_fixOpenCount), static_cast<LONG>(g_frameCount), static_cast<LONG>(g_perfMode),
+              static_cast<LONG>(g_leanPhase));
     CrashLine("[CRASH] re-arms: Map %ld, Unmap %ld, UpdateSubresource %ld, draw %ld/%ld/%ld/%ld, foreign left alone %ld",
               static_cast<LONG>(g_rearmCount[VT_Map]), static_cast<LONG>(g_rearmCount[VT_Unmap]),
               static_cast<LONG>(g_rearmCount[VT_UpdateSubresource]), static_cast<LONG>(g_rearmCount[VT_DrawIndexed]),
@@ -3912,13 +3979,19 @@ static void GateBeginDraw(ID3D11DeviceContext* This)
 //  device creation (game code is running and unpacked by then); the file on
 //  disk is never touched. Exactly one signature match is required, otherwise
 //  nothing is written and the matrix rules stay the fallback. Already 0F 80
-//  (PatchFix installed) = left alone, only detected. While the byte is 0F 80
+//  (another mod) = left alone, only detected. While the byte is 0F 80
 //  the matrix rules are off (the game places the HUD itself).
+//  v1.4.7-beta5: PatchFix loaded (module TR.2013.PatchFix.asi) = the gate is
+//  left to PatchFix entirely and never written by us, whatever its
+//  [UI] RelayoutEveryFrame says (0F 8D there = its user's choice, not ours to
+//  override); we only mirror the byte. Suggested by PlayDay.
 //  EnableFix=0 / F9 / menu toggle restore 0F 8D (only if we wrote it).
 // -----------------------------------------------------------------------------
-static volatile LONG g_relayoutState = 0;       // 0 not tried, 1 ours, 2 foreign (already patched), -1 n/a
+static volatile LONG g_relayoutState = 0;       // 0 not tried, 1 ours, 2 foreign (already patched / PatchFix), -1 n/a
 static unsigned char* volatile g_relayoutByte = nullptr;
 static volatile LONG g_relayoutOn = 0;          // byte currently 0x80 -> matrix rules off
+static volatile LONG g_relayoutPatchFix = 0;    // v1.4.7-beta5: 1 = gate left to PatchFix (TR.2013.PatchFix.asi loaded)
+static volatile LONG g_relayoutForce = -1;      // v1.4.7-beta5 benchmark only: -1 none, 0 off, 1 on (state 1 only)
 
 static const unsigned char kRelayoutSig[25] = {0x8B, 0x87, 0xCC, 0x00, 0x00, 0x00, 0x83, 0xF8, 0x02,
                                                0x0F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8B, 0x4F, 0x48,
@@ -3999,6 +4072,21 @@ static void RelayoutInstall()
         return;
     }
     g_relayoutByte = at;
+    // v1.4.7-beta5: PatchFix owns the gate while it is loaded - never written by
+    // us, also when its RelayoutEveryFrame=false left it at 0F 8D (suggested by PlayDay).
+    if (GetModuleHandleW(L"TR.2013.PatchFix.asi") != nullptr)
+    {
+        const bool on = at[0] == 0x80;
+        InterlockedExchange(&g_relayoutPatchFix, 1);
+        InterlockedExchange(&g_relayoutState, 2);
+        InterlockedExchange(&g_relayoutOn, on ? 1 : 0);
+        Log("[RELAYOUT] gate at TombRaider.exe+0x%lX found, PatchFix is loaded - left to PatchFix "
+            "(per-frame layout %s there, %lu ms)",
+            static_cast<ULONG>(at - 1 - reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr))),
+            on ? "on" : "off", ms);
+        EventPush("[RELAYOUT] gate left to PatchFix (%s)", on ? "on" : "off");
+        return;
+    }
     if (at[0] == 0x80)
     {
         InterlockedExchange(&g_relayoutState, 2);
@@ -4028,7 +4116,9 @@ static void RelayoutSync()
     const LONG state = g_relayoutState;
     if (state == 1)
     {
-        const bool want = g_cfg.relayoutEveryFrame && g_fixRuntime;
+        // v1.4.7-beta5: the benchmark may force the byte (g_relayoutForce >= 0)
+        const LONG f = g_relayoutForce;
+        const bool want = f >= 0 ? f != 0 : (g_cfg.relayoutEveryFrame && g_fixRuntime);
         const unsigned char op = want ? 0x80 : 0x8D;
         if (at[0] != op && (at[0] == 0x80 || at[0] == 0x8D) && RelayoutWrite(at, op))
             Log("[RELAYOUT] per-frame HUD layout %s", want ? "ON" : "OFF");
@@ -4041,7 +4131,10 @@ static const char* RelayoutStatusText()
     switch (g_relayoutState)
     {
     case 1:  return g_relayoutOn ? "active (game lays out the HUD every frame)" : "off";
-    case 2:  return g_relayoutOn ? "active via another mod (PatchFix)" : "off (other mod)";
+    case 2:  // v1.4.7-beta5: PatchFix loaded -> its own setting decides
+        if (g_relayoutPatchFix)
+            return g_relayoutOn ? "active via PatchFix" : "off in PatchFix (RelayoutEveryFrame)";
+        return g_relayoutOn ? "active via another mod (PatchFix)" : "off (other mod)";
     case 0:  return "waiting for the game";
     default: return "not available on this build - matrix correction in use";
     }
@@ -5181,7 +5274,7 @@ static void STDMETHODCALLTYPE Hook_VSSetConstantBuffers(ID3D11DeviceContext* Thi
 {
     TRHF_COUNT(VT_VSSetConstantBuffers);
     const TRHF_PFN_SetConstantBuffers o = TRHF_ORIG(TRHF_PFN_SetConstantBuffers, VT_VSSetConstantBuffers);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         o(This, StartSlot, NumBuffers, ppConstantBuffers);
         return;
@@ -5231,7 +5324,7 @@ static void STDMETHODCALLTYPE Hook_PSSetConstantBuffers(ID3D11DeviceContext* Thi
 {
     TRHF_COUNT(VT_PSSetConstantBuffers);
     const TRHF_PFN_SetConstantBuffers o = TRHF_ORIG(TRHF_PFN_SetConstantBuffers, VT_PSSetConstantBuffers);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         o(This, StartSlot, NumBuffers, ppConstantBuffers);
         return;
@@ -5256,7 +5349,7 @@ static void STDMETHODCALLTYPE Hook_VSSetShader(ID3D11DeviceContext* This, ID3D11
 {
     TRHF_COUNT(VT_VSSetShader);
     const TRHF_PFN_VSSetShader o = TRHF_ORIG(TRHF_PFN_VSSetShader, VT_VSSetShader);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         o(This, pVertexShader, ppClassInstances, NumClassInstances);
         return;
@@ -5289,7 +5382,7 @@ static void STDMETHODCALLTYPE Hook_PSSetShader(ID3D11DeviceContext* This, ID3D11
 {
     TRHF_COUNT(VT_PSSetShader);
     const TRHF_PFN_PSSetShader o = TRHF_ORIG(TRHF_PFN_PSSetShader, VT_PSSetShader);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         o(This, pPixelShader, ppClassInstances, NumClassInstances);
         return;
@@ -5309,7 +5402,7 @@ static void STDMETHODCALLTYPE Hook_IASetPrimitiveTopology(ID3D11DeviceContext* T
 {
     TRHF_COUNT(VT_IASetPrimitiveTopology);
     const TRHF_PFN_IASetPrimitiveTopology o = TRHF_ORIG(TRHF_PFN_IASetPrimitiveTopology, VT_IASetPrimitiveTopology);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         o(This, Topology);
         return;
@@ -5381,7 +5474,7 @@ static void STDMETHODCALLTYPE Hook_DrawIndexed(ID3D11DeviceContext* This, UINT I
                                                INT BaseVertexLocation)
 {
     TRHF_COUNT(VT_DrawIndexed);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         reinterpret_cast<TRHF_PFN_DrawIndexed>(OrigFor(This, VT_DrawIndexed))(This, IndexCount, StartIndexLocation, BaseVertexLocation);
         return;
@@ -5410,7 +5503,7 @@ static void STDMETHODCALLTYPE Hook_DrawIndexed(ID3D11DeviceContext* This, UINT I
 static void STDMETHODCALLTYPE Hook_Draw(ID3D11DeviceContext* This, UINT VertexCount, UINT StartVertexLocation)
 {
     TRHF_COUNT(VT_Draw);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         reinterpret_cast<TRHF_PFN_Draw>(OrigFor(This, VT_Draw))(This, VertexCount, StartVertexLocation);
         return;
@@ -5440,7 +5533,7 @@ static void STDMETHODCALLTYPE Hook_DrawIndexedInstanced(ID3D11DeviceContext* Thi
                                                         INT BaseVertexLocation, UINT StartInstanceLocation)
 {
     TRHF_COUNT(VT_DrawIndexedInstanced);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         reinterpret_cast<TRHF_PFN_DrawIndexedInstanced>(OrigFor(This, VT_DrawIndexedInstanced))(This, IndexCountPerInstance, InstanceCount, StartIndexLocation, BaseVertexLocation, StartInstanceLocation);
         return;
@@ -5472,7 +5565,7 @@ static void STDMETHODCALLTYPE Hook_DrawInstanced(ID3D11DeviceContext* This, UINT
                                                  UINT StartInstanceLocation)
 {
     TRHF_COUNT(VT_DrawInstanced);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         reinterpret_cast<TRHF_PFN_DrawInstanced>(OrigFor(This, VT_DrawInstanced))(This, VertexCountPerInstance, InstanceCount, StartVertexLocation, StartInstanceLocation);
         return;
@@ -5503,7 +5596,7 @@ static void STDMETHODCALLTYPE Hook_DrawIndexedInstancedIndirect(ID3D11DeviceCont
                                                                 UINT AlignedByteOffsetForArgs)
 {
     TRHF_COUNT(VT_DrawIndexedInstancedIndirect);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         reinterpret_cast<TRHF_PFN_DrawIndirect>(OrigFor(This, VT_DrawIndexedInstancedIndirect))(This, pBufferForArgs, AlignedByteOffsetForArgs);
         return;
@@ -5535,7 +5628,7 @@ static void STDMETHODCALLTYPE Hook_DrawInstancedIndirect(ID3D11DeviceContext* Th
                                                          UINT AlignedByteOffsetForArgs)
 {
     TRHF_COUNT(VT_DrawInstancedIndirect);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         reinterpret_cast<TRHF_PFN_DrawIndirect>(OrigFor(This, VT_DrawInstancedIndirect))(This, pBufferForArgs, AlignedByteOffsetForArgs);
         return;
@@ -5567,7 +5660,7 @@ static void STDMETHODCALLTYPE Hook_IASetInputLayout(ID3D11DeviceContext* This, I
 {
     TRHF_COUNT(VT_IASetInputLayout);
     const TRHF_PFN_IASetInputLayout o = TRHF_ORIG(TRHF_PFN_IASetInputLayout, VT_IASetInputLayout);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         o(This, pInputLayout);
         return;
@@ -5587,7 +5680,7 @@ static void STDMETHODCALLTYPE Hook_IASetVertexBuffers(ID3D11DeviceContext* This,
 {
     TRHF_COUNT(VT_IASetVertexBuffers);
     const TRHF_PFN_IASetVertexBuffers o = TRHF_ORIG(TRHF_PFN_IASetVertexBuffers, VT_IASetVertexBuffers);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         o(This, StartSlot, NumBuffers, ppVertexBuffers, pStrides, pOffsets);
         return;
@@ -5624,7 +5717,7 @@ static void STDMETHODCALLTYPE Hook_IASetIndexBuffer(ID3D11DeviceContext* This, I
 {
     TRHF_COUNT(VT_IASetIndexBuffer);
     const TRHF_PFN_IASetIndexBuffer o = TRHF_ORIG(TRHF_PFN_IASetIndexBuffer, VT_IASetIndexBuffer);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         o(This, pIndexBuffer, Format, Offset);
         return;
@@ -5658,7 +5751,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Map(ID3D11DeviceContext* This, ID3D11Resou
 {
     TRHF_COUNT(VT_Map);
     const TRHF_PFN_Map o = TRHF_ORIG(TRHF_PFN_Map, VT_Map);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only (no new redirect)
         return o(This, pResource, Subresource, MapType, MapFlags, pMappedResource);
     const HRESULT hr = o(This, pResource, Subresource, MapType, MapFlags, pMappedResource);
     Rearm(This);
@@ -5745,7 +5838,7 @@ static void STDMETHODCALLTYPE Hook_Unmap(ID3D11DeviceContext* This, ID3D11Resour
     const TRHF_PFN_Unmap o = TRHF_ORIG(TRHF_PFN_Unmap, VT_Unmap);
     // v1.4.4: first, ungated - copies redirected maps back before the original Unmap
     FixOnUnmap(This, pResource, Subresource);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         o(This, pResource, Subresource);
         return;
@@ -5826,7 +5919,7 @@ static void STDMETHODCALLTYPE Hook_RSSetViewports(ID3D11DeviceContext* This, UIN
 {
     TRHF_COUNT(VT_RSSetViewports);
     const TRHF_PFN_RSSetViewports o = TRHF_ORIG(TRHF_PFN_RSSetViewports, VT_RSSetViewports);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         o(This, NumViewports, pViewports);
         return;
@@ -5881,7 +5974,7 @@ static void STDMETHODCALLTYPE Hook_RSSetScissorRects(ID3D11DeviceContext* This, 
 {
     TRHF_COUNT(VT_RSSetScissorRects);
     const TRHF_PFN_RSSetScissorRects o = TRHF_ORIG(TRHF_PFN_RSSetScissorRects, VT_RSSetScissorRects);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         o(This, NumRects, pRects);
         return;
@@ -5935,7 +6028,7 @@ static void STDMETHODCALLTYPE Hook_UpdateSubresource(ID3D11DeviceContext* This, 
 {
     TRHF_COUNT(VT_UpdateSubresource);
     const TRHF_PFN_UpdateSubresource o = TRHF_ORIG(TRHF_PFN_UpdateSubresource, VT_UpdateSubresource);
-    if (t_inOverlay)
+    if (g_ctxPassThrough || t_inOverlay) // v1.4.7-beta5: lean DRAIN/LEAN -> forward only
     {
         o(This, pDstResource, DstSubresource, pDstBox, pSrcData, SrcRowPitch, SrcDepthPitch);
         return;
@@ -6063,7 +6156,80 @@ static DWORD WritableProtFor(const void* p)
     return PAGE_READWRITE;
 }
 
-static void InstallContextHooks(ID3D11DeviceContext* ctx, const char* origin)
+// v1.4.7-beta5 lean: are the context hooks needed right now? Lock-free reads
+// only (render thread every Present, InstallContextHooks once). *reason gets a
+// static string. Order: flap latch, LeanHooks=0, F10 capture, fallback.
+static const char* const kLeanWhyFlap    = "layout flapping";
+static const char* const kLeanWhyCfg     = "LeanHooks=0";
+static const char* const kLeanWhyCapture = "F10 capture";
+static bool LeanHooksNeeded(const char** reason)
+{
+    const char* why = nullptr;
+    bool need = true;
+    if (g_lean.latchedHooked)
+        why = kLeanWhyFlap;
+    else if (!g_cfg.leanHooks)
+        why = kLeanWhyCfg;
+    else if (g_capPending || g_capActive)
+        why = kLeanWhyCapture;
+    else if (g_fixRuntime && !g_relayoutOn)
+    {
+        switch (g_relayoutState)
+        {
+        case -1: why = "layout gate not found"; break;
+        case 0:  why = "gate not checked yet"; break;
+        case 1:  why = g_cfg.relayoutEveryFrame ? "layout byte write failed" : "RelayoutEveryFrame=0"; break;
+        default: why = g_relayoutPatchFix ? "PatchFix RelayoutEveryFrame=false" : "other mod turned the layout off"; break;
+        }
+    }
+    else
+    {
+        need = false;
+        why = g_relayoutOn ? "per-frame layout (ours / PatchFix / other mod)" : "fix off";
+    }
+    if (reason)
+        *reason = why;
+    return need;
+}
+
+// v1.4.7-beta5: per-context fix / menu-gate state of a table (extracted from
+// InstallContextHooks; also run for every table when lean re-installs the
+// hooks - the tracked state is stale after a period without hooks). fixCB /
+// fixCtx are kept. Caller holds g_hookLock exclusively.
+static void TableResetFixState(HookedTable* t)
+{
+    t->vsS0 = nullptr;
+    t->vsHash = 0;
+    t->hudVs = false;
+    t->psHash = 0;
+    t->gateFrame = -1;
+    t->drawsBefore = 0;
+    t->seenHud = false;
+    t->menuThis = false;
+    t->menuReason = 0;
+    t->lastReason = 0;
+    t->menuHold = 0;
+    t->grp = 0;
+    t->uTriggerThisFrame = false;
+    t->uTriggerPrevFrame = false;
+    t->gateLogged = false;
+    for (UINT i = 0; i < VT_COUNT; ++i)
+        t->rejected[i] = nullptr; // v1.4.6
+}
+
+// v1.4.7-beta5 lean: logged once per session when lean first takes effect.
+static volatile LONG g_leanDiagNoted = 0;
+static void LeanDiagNoteOnce()
+{
+    if (g_cfg.enableLogging >= 1 && LoggingActive() && InterlockedExchange(&g_leanDiagNoted, 1) == 0)
+        Log("[LEAN] per-draw diagnostics paused in lean; F10 re-enables hooks for the capture; LeanHooks=0 keeps them");
+}
+
+// v1.4.7-beta5: allowLean = false only for the ASI fallback dummy device (its
+// shared class table must be patched). With lean wanted at the first
+// registration, or while DRAIN/LEAN, a table is registered only (originals,
+// fix state, fix CB attach) and no entry is written ("register-only").
+static void InstallContextHooks(ID3D11DeviceContext* ctx, const char* origin, bool allowLean = true)
 {
     if (!ctx || !g_active || g_shutdown)
         return;
@@ -6082,10 +6248,32 @@ static void InstallContextHooks(ID3D11DeviceContext* ctx, const char* origin)
     bool reused = false, evicted = false, writable = false, ok = true;
     DWORD protErr = 0;
     HookedTable* t = nullptr;
+    bool registerOnly = false, leanInitNow = false;
+    const char* leanWhy = nullptr;
 
     AcquireSRWLockExclusive(&g_hookLock);
     for (UINT k = 0; k < kHookCount; ++k)
         g_hookByIdx[g_hookDefs[k].index] = g_hookDefs[k].hook;
+
+    // v1.4.7-beta5 lean: decided once, at the first registration that allows
+    // it (RelayoutInstall ran before, so the layout state is known).
+    if (allowLean && !g_leanInitDone)
+    {
+        g_leanInitDone = true;
+        if (g_perfMode == 0 && !LeanHooksNeeded(&leanWhy))
+        {
+            // Already patched (ASI fallback on a shared class table): DRAIN, so
+            // the first game Present removes our entries; else straight LEAN.
+            bool anyOurs = false;
+            for (UINT k = 0; k < kHookCount; ++k)
+                anyOurs = anyOurs || vtbl[g_hookDefs[k].index] == g_hookDefs[k].hook;
+            InterlockedExchange(&g_rearmBlock, 1);
+            InterlockedExchange(&g_ctxPassThrough, 1);
+            InterlockedExchange(&g_leanPhase, anyOurs ? LP_DRAIN : LP_LEAN);
+            leanInitNow = true;
+        }
+    }
+    registerOnly = allowLean && g_leanPhase != LP_HOOKED;
 
     const LONG cnt = g_tableCount;
     for (LONG i = 0; i < cnt; ++i)
@@ -6134,23 +6322,7 @@ static void InstallContextHooks(ID3D11DeviceContext* ctx, const char* origin)
         t->fixCB = nullptr;
         t->fixCtx = nullptr;
     }
-    t->vsS0 = nullptr;
-    t->vsHash = 0;
-    t->hudVs = false;
-    t->psHash = 0;
-    t->gateFrame = -1;
-    t->drawsBefore = 0;
-    t->seenHud = false;
-    t->menuThis = false;
-    t->menuReason = 0;
-    t->lastReason = 0;
-    t->menuHold = 0;
-    t->grp = 0;
-    t->uTriggerThisFrame = false;
-    t->uTriggerPrevFrame = false;
-    t->gateLogged = false;
-    for (UINT i = 0; i < VT_COUNT; ++i)
-        t->rejected[i] = nullptr; // v1.4.6
+    TableResetFixState(t); // v1.4.7-beta5: extracted
 
     // Pass 1: originals of this table (published before any entry is swapped).
     for (UINT k = 0; k < kHookCount; ++k)
@@ -6172,10 +6344,10 @@ static void InstallContextHooks(ID3D11DeviceContext* ctx, const char* origin)
     if (!reused && !evicted)
         InterlockedIncrement(&g_tableCount);
 
-    // Pass 2: swap the entries.
+    // Pass 2: swap the entries (v1.4.7-beta5: skipped when registered only).
     DWORD oldProt = 0;
     bool protChanged = false;
-    if (!writable)
+    if (!writable && !registerOnly)
     {
         protChanged = VirtualProtect(vtbl, size, WritableProtFor(vtbl), &oldProt) != FALSE;
         if (!protChanged)
@@ -6184,7 +6356,7 @@ static void InstallContextHooks(ID3D11DeviceContext* ctx, const char* origin)
             protErr = GetLastError();
         }
     }
-    if (ok)
+    if (ok && !registerOnly)
     {
         for (UINT k = 0; k < kHookCount; ++k)
         {
@@ -6203,12 +6375,28 @@ static void InstallContextHooks(ID3D11DeviceContext* ctx, const char* origin)
     }
     ReleaseSRWLockExclusive(&g_hookLock);
 
+    if (leanInitNow)
+        EventPush("[LEAN] lean at creation (%s)", leanWhy);
     if (!LoggingActive())
         return;
     if (!ok)
     {
         Log("[HOOK] context %p table %p NOT patched: VirtualProtect failed (err %lu) (%s)", static_cast<void*>(ctx),
             static_cast<void*>(vtbl), protErr, origin);
+        return;
+    }
+    if (registerOnly) // v1.4.7-beta5
+    {
+        if (leanInitNow)
+            Log("[LEAN] context %p table %p registered without patching (lean at creation: %s) (%s)",
+                static_cast<void*>(ctx), static_cast<void*>(vtbl), leanWhy, origin);
+        else
+            Log("[LEAN] context %p table %p registered without patching (lean active) (%s)", static_cast<void*>(ctx),
+                static_cast<void*>(vtbl), origin);
+        LeanDiagNoteOnce();
+        for (UINT k = 0; k < kHookCount; ++k)
+            Log("[HOOK]   [%2u] %-28s orig=%p", g_hookDefs[k].index, g_hookDefs[k].name,
+                static_cast<void*>(t->orig[g_hookDefs[k].index]));
         return;
     }
     Log("[HOOK] context %p table %p (%s%s, %s): %u/%u entries patched, draw re-arm %s (%s)", static_cast<void*>(ctx),
@@ -6248,9 +6436,10 @@ static int PerfGroupOf(UINT idx)
 }
 
 // Mode 0 all hooks, 1 all but draw, 2 none, 3..7 only group PG_CB..PG_RS.
+// v1.4.7-beta5: 11 = all hooks forced (mode 0 = lean controller, see HookWanted).
 static bool PerfWantHook(LONG mode, UINT idx)
 {
-    if (mode == 0)
+    if (mode == 0 || mode == kPerfAllHooks)
         return true;
     if (mode == 1)
         return !IsDrawIdx(idx);
@@ -6267,8 +6456,10 @@ static bool PerfWantHook(LONG mode, UINT idx)
 
 static void PerfModeLabel(LONG m, char* out, size_t cap)
 {
-    if (m == 0)
-        _snprintf_s(out, cap, _TRUNCATE, "Normal: all hooks");
+    if (m == 0) // v1.4.7-beta5: auto (lean controller)
+        _snprintf_s(out, cap, _TRUNCATE, "Normal: auto (%s)", g_leanPhase == LP_HOOKED ? "hooks on" : "lean");
+    else if (m == kPerfAllHooks)
+        _snprintf_s(out, cap, _TRUNCATE, "Test 11: all hooks on");
     else if (m == 1)
         _snprintf_s(out, cap, _TRUNCATE, "Test B: draw hooks off");
     else if (m == 2)
@@ -6283,26 +6474,61 @@ static void PerfModeLabel(LONG m, char* out, size_t cap)
 // v1.4.3 bench diagnostics: vtable entries seen at mode switches (written to
 // tr_hud_fix_perf.txt). Slots: Map, Unmap, UpdateSubresource.
 static const UINT kTraceIdx[3] = { VT_Map, VT_Unmap, VT_UpdateSubresource };
-struct PerfTrace { LONG from, to; void* vtbl; void* cur[3]; void* orig[3]; };
+// v1.4.7-beta5: phase added (lean transitions are traced too, as mode 0).
+struct PerfTrace { LONG from, to, phase; void* vtbl; void* cur[3]; void* orig[3]; };
 static PerfTrace g_perfTrace[32] = {};
 static UINT      g_perfTraceCount = 0;
+static LONG      g_perfTraceLast = 0; // g_hookLock: perf mode of the previous ApplyHookSet
 
-static void PerfModeApply(IDXGISwapChain* sc, LONG mode)
+// v1.4.7-beta5: wanted state of one context hook for a (perf mode, lean phase).
+static bool HookWanted(LONG perfMode, LONG phase, UINT idx)
 {
-    ID3D11Device* dev = nullptr;
-    if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev))) || !dev)
-        return;
+    if (perfMode == kPerfAllHooks)
+        return true;
+    if (perfMode != 0)
+        return PerfWantHook(perfMode, idx);
+    if (phase == LP_LEAN)
+        return false;
+    if (phase == LP_DRAIN)
+        return idx == VT_Unmap; // copy-back of redirected maps still open
+    return true;
+}
+
+struct HookSetResult
+{
+    bool found, ok;
+    UINT changed, foreign;
+};
+
+// v1.4.7-beta5 (was the body of PerfModeApply): (un)patches the context hooks
+// of the game's immediate context (reached via the swap chain, AddRef'd while
+// written) to the set wanted for (perfMode, phase). Only this one table is
+// ever written - never a loop over g_tables (released devices). Render
+// thread (game Present). Sets g_leanPhase = phase under g_hookLock; for
+// LP_HOOKED the fix state of all registered tables is reset (our array only).
+// Does not call FixMapsReset (callers do).
+static HookSetResult ApplyHookSet(IDXGISwapChain* sc, LONG mode, LONG phase)
+{
+    HookSetResult r = {};
     ID3D11DeviceContext* ctx = nullptr;
-    dev->GetImmediateContext(&ctx); // AddRefs
-    dev->Release();
-    if (!ctx)
-        return;
-    void** vtbl = *reinterpret_cast<void***>(ctx);
+    ID3D11Device* dev = nullptr;
+    if (sc && SUCCEEDED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev))) && dev)
+    {
+        dev->GetImmediateContext(&ctx); // AddRefs
+        dev->Release();
+    }
+    void** vtbl = ctx ? *reinterpret_cast<void***>(ctx) : nullptr;
     const SIZE_T size = VT_COUNT * sizeof(void*);
     UINT changed = 0, foreign = 0;
     bool found = false, ok = false;
-    const bool modeChanged = (mode != g_perfMode);
     AcquireSRWLockExclusive(&g_hookLock);
+    InterlockedExchange(&g_leanPhase, phase);
+    if (phase == LP_HOOKED)
+    {
+        const LONG n = g_tableCount;
+        for (LONG i = 0; i < n; ++i)
+            TableResetFixState(&g_tables[i]);
+    }
     HookedTable* t = vtbl ? FindTable(vtbl) : nullptr;
     if (t)
     {
@@ -6315,8 +6541,9 @@ static void PerfModeApply(IDXGISwapChain* sc, LONG mode)
         if (g_perfTraceCount < 32)
         {
             PerfTrace& tr = g_perfTrace[g_perfTraceCount++];
-            tr.from = g_perfMode;
+            tr.from = g_perfTraceLast;
             tr.to = mode;
+            tr.phase = phase;
             tr.vtbl = vtbl;
             for (UINT j = 0; j < 3; ++j)
             {
@@ -6324,13 +6551,13 @@ static void PerfModeApply(IDXGISwapChain* sc, LONG mode)
                 tr.orig[j] = t->orig[kTraceIdx[j]];
             }
         }
+        g_perfTraceLast = mode;
         if (ok)
         {
-            InterlockedExchange(&g_perfMode, mode); // first: stops Rearm in modes 1/2
             for (UINT k = 0; k < kHookCount; ++k)
             {
                 const HookDef& hd = g_hookDefs[k];
-                const bool want = PerfWantHook(mode, hd.index);
+                const bool want = HookWanted(mode, phase, hd.index);
                 void* cur = vtbl[hd.index];
                 void* put = nullptr;
                 if (want && cur && cur != hd.hook)
@@ -6350,6 +6577,13 @@ static void PerfModeApply(IDXGISwapChain* sc, LONG mode)
                 {
                     put = t->orig[hd.index];
                 }
+                else if (!want && cur && cur != hd.hook && t->orig[hd.index] && cur != t->orig[hd.index] &&
+                         ModuleOf(cur) != ModuleOf(t->orig[hd.index]))
+                {
+                    // v1.4.7-beta5: another module hooked over ours - left alone; it may
+                    // still chain into our hook, which then only forwards (g_ctxPassThrough).
+                    ++foreign;
+                }
                 if (put)
                 {
                     InterlockedExchange(reinterpret_cast<volatile LONG*>(&vtbl[hd.index]),
@@ -6365,9 +6599,8 @@ static void PerfModeApply(IDXGISwapChain* sc, LONG mode)
         }
     }
     ReleaseSRWLockExclusive(&g_hookLock);
-    ctx->Release();
-    if (modeChanged)
-        FixMapsReset(); // v1.4.6: no open redirected map survives a hook-set change
+    if (ctx)
+        ctx->Release();
     if (foreign)
     {
         InterlockedExchangeAdd(&g_rearmForeign, static_cast<LONG>(foreign));
@@ -6375,10 +6608,266 @@ static void PerfModeApply(IDXGISwapChain* sc, LONG mode)
         if (LoggingActive() && InterlockedExchange(&s_logged, 1) == 0)
             Log("[PERF] %u context entry/entries replaced by another module - left alone", foreign);
     }
+    r.found = found;
+    r.ok = ok;
+    r.changed = changed;
+    r.foreign = foreign;
+    return r;
+}
+
+// v1.4.7-beta5 lean: everything the matrix fallback learned is stale after a
+// period without context hooks - HUD buffer set (incl. open redirected maps),
+// all CB shadows, the menu-gate globals and the diagnostic open maps. Called
+// before the hooks are re-installed, outside g_hookLock (no new lock order).
+static void FallbackResetForRehook()
+{
+    HudSetClear(); // includes FixMapsReset
+    FixShadowsClearAll();
+    g_gateMenuNow = false;
+    g_gateReasonNow = 0;
+    AcquireSRWLockExclusive(&g_stateLock);
+    for (UINT i = 0; i < kMaxOpenMaps; ++i)
+        g_openMaps[i] = OpenMap{};
+    InterlockedExchange(&g_openMapCount, 0);
+    ReleaseSRWLockExclusive(&g_stateLock);
+}
+
+// v1.4.3 performance A/B test, v1.4.7-beta5 wrapper around ApplyHookSet:
+// mode 0 = back to auto (all hooks re-installed, LeanTick drains to lean
+// after the debounce), 11 = all hooks forced, 1..10 = test subsets (no re-arm).
+static void PerfModeApply(IDXGISwapChain* sc, LONG mode)
+{
+    const bool modeChanged = (mode != g_perfMode);
+    InterlockedExchange(&g_rearmBlock, (mode >= 1 && mode <= 10) ? 1 : 0); // first
+    InterlockedExchange(&g_ctxPassThrough, 0);
+    InterlockedExchange(&g_perfMode, mode);
+    // The fix is active in 0 and 11 only: stale learned state must go when the
+    // hooks come back (lean, or a test mode without the Map/draw hooks before).
+    if (mode == 0 || mode == kPerfAllHooks)
+        FallbackResetForRehook();
+    const HookSetResult r = ApplyHookSet(sc, mode, LP_HOOKED);
+    g_lean.wantSince = 0;
+    g_lean.drainFrames = 0;
+    g_lean.hookedAtFrame = g_frameCount;
+    if (modeChanged)
+        FixMapsReset(); // v1.4.6: no open redirected map survives a hook-set change
     char label[64];
     PerfModeLabel(mode, label, sizeof(label));
-    Log("[PERF] hook test mode %ld (%s): %u entries changed%s", mode, label, changed,
-        !found ? " - game context table not found" : (!ok ? " - VirtualProtect failed" : ""));
+    Log("[PERF] hook test mode %ld (%s): %u entries changed%s", mode, label, r.changed,
+        !r.found ? " - game context table not found" : (!r.ok ? " - VirtualProtect failed" : ""));
+}
+
+// v1.4.7-beta5 lean: how many of the g_hookDefs entries of the live game
+// context table are our hooks right now (read-only; benchmark / menu).
+static UINT LeanOwnEntries(IDXGISwapChain* sc)
+{
+    ID3D11Device* dev = nullptr;
+    if (!sc || FAILED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev))) || !dev)
+        return 0;
+    ID3D11DeviceContext* ctx = nullptr;
+    dev->GetImmediateContext(&ctx); // AddRefs
+    dev->Release();
+    if (!ctx)
+        return 0;
+    UINT n = 0;
+    void* const* vtbl = *reinterpret_cast<void* const* const*>(ctx);
+    if (vtbl)
+    {
+        for (UINT k = 0; k < kHookCount; ++k)
+        {
+            if (vtbl[g_hookDefs[k].index] == g_hookDefs[k].hook)
+                ++n;
+        }
+    }
+    ctx->Release();
+    return n;
+}
+
+static void LeanSetPhaseLocked(LONG phase)
+{
+    AcquireSRWLockExclusive(&g_hookLock);
+    InterlockedExchange(&g_leanPhase, phase);
+    ReleaseSRWLockExclusive(&g_hookLock);
+}
+
+// v1.4.7-beta5 lean controller. Called only from Hook_Present on the game
+// swap chain, before the original Present (same thread as the game's
+// immediate-context calls). Steady state: a few volatile reads, no lock, no COM.
+// HOOKED -> (lean wanted for kLeanEnterMs) -> DRAIN (only Unmap kept) -> next
+// Present (or up to kLeanDrainMaxFrames while maps are open) -> LEAN.
+// LEAN -> (hooks needed) -> HOOKED at once. Flap guard: kLeanFlapMax
+// layout-related exits within kLeanFlapWindowMs keep the hooks for the session.
+static void LeanTick(IDXGISwapChain* sc)
+{
+    if (g_shutdown || (!g_fixInfra && !g_cfg.enableLogging) || g_perfMode != 0)
+        return; // test modes (F7 / F8 benchmark) own the hook set
+    const char* why = nullptr;
+    bool need = LeanHooksNeeded(&why);
+    const LONG phase = g_leanPhase;
+
+    if (phase == LP_HOOKED)
+    {
+        if (need)
+        {
+            g_lean.wantSince = 0;
+            return;
+        }
+        const DWORD now = GetTickCount();
+        if (!g_lean.wantSince)
+        {
+            g_lean.wantSince = now | 1u;
+            return;
+        }
+        // signed: wantSince may lie in the future (VirtualProtect back-off)
+        if (static_cast<LONG>(now - g_lean.wantSince) < static_cast<LONG>(kLeanEnterMs))
+            return;
+        InterlockedExchange(&g_rearmBlock, 1); // first: no re-arm, every hook only forwards
+        InterlockedExchange(&g_ctxPassThrough, 1);
+        const HookSetResult r = ApplyHookSet(sc, 0, LP_DRAIN);
+        g_lean.drainFrames = 0;
+        g_lean.drainChanged = r.changed;
+        g_lean.drainForeign = r.foreign;
+        g_lean.lastReason = why;
+        if (!r.found)
+        {
+            LeanSetPhaseLocked(LP_LEAN); // nothing to drain; other tables only forward
+            if (!g_lean.notFoundLogged)
+            {
+                g_lean.notFoundLogged = true;
+                EventPush("[LEAN] game context table not found");
+                if (LoggingActive())
+                    Log("[LEAN] game context table not found - nothing to (un)hook");
+            }
+            LeanDiagNoteOnce();
+            return;
+        }
+        if (!r.ok)
+        {
+            LeanSetPhaseLocked(LP_HOOKED);
+            InterlockedExchange(&g_ctxPassThrough, 0);
+            InterlockedExchange(&g_rearmBlock, 0);
+            g_lean.wantSince = (now + kLeanBackoffMs - kLeanEnterMs) | 1u; // retry in kLeanBackoffMs
+            if (!g_lean.protFailLogged)
+            {
+                g_lean.protFailLogged = true;
+                EventPush("[LEAN] VirtualProtect failed - staying hooked");
+                if (LoggingActive())
+                    Log("[LEAN] VirtualProtect failed - staying hooked, retry in 5 s");
+            }
+        }
+        return;
+    }
+
+    if (phase == LP_DRAIN)
+    {
+        // Never aborted: always completes, a re-hook follows from LEAN next frame.
+        ++g_lean.drainFrames;
+        if (g_fixOpenCount != 0 && g_lean.drainFrames < kLeanDrainMaxFrames)
+            return;
+        const LONG dropped = FixMapsReset(); // only stale entries are left by now
+        const HookSetResult r = ApplyHookSet(sc, 0, LP_LEAN); // full pass, also undoes a racing re-arm
+        const char* reason = g_lean.lastReason ? g_lean.lastReason : why;
+        const UINT restored = g_lean.drainChanged + r.changed;
+        const UINT foreign = g_lean.drainForeign + r.foreign;
+        EventPush("[LEAN] on (%s; %u restored, %u foreign, %ld maps dropped)", reason, restored, foreign, dropped);
+        if (LoggingActive())
+            Log("[LEAN] on: context hooks removed, game calls D3D11 natively (reason: %s; %u entries restored, %u "
+                "foreign left alone, %ld open maps dropped, drain %d frame(s))",
+                reason, restored, foreign, dropped, g_lean.drainFrames);
+        LeanDiagNoteOnce();
+        return;
+    }
+
+    // LP_LEAN
+    if (!need)
+        return;
+    // Menu checkbox turned the fix on in this frame: PollFix's RelayoutSync
+    // (50 ms) may not have re-written our byte yet - not a real fallback case.
+    if (g_relayoutState == 1 && g_fixRuntime && !g_relayoutOn && why != kLeanWhyCapture)
+    {
+        RelayoutSync();
+        need = LeanHooksNeeded(&why);
+        if (!need)
+            return;
+    }
+    const DWORD now = GetTickCount();
+    if (why != kLeanWhyCapture && why != kLeanWhyCfg && why != kLeanWhyFlap)
+    {
+        // layout / fix related exit: flap guard
+        g_lean.exitTicks[g_lean.exitPos % 8u] = now | 1u;
+        ++g_lean.exitPos;
+        UINT n = 0;
+        for (UINT i = 0; i < 8u; ++i)
+        {
+            if (g_lean.exitTicks[i] && now - g_lean.exitTicks[i] < kLeanFlapWindowMs)
+                ++n;
+        }
+        if (n >= kLeanFlapMax && !g_lean.latchedHooked)
+        {
+            g_lean.latchedHooked = true;
+            EventPush("[LEAN] flapping: %u switches within 60 s", n);
+            if (LoggingActive())
+                Log("[LEAN] flapping: %u switches within 60 s - context hooks stay installed for this session", n);
+        }
+    }
+    FallbackResetForRehook(); // outside g_hookLock
+    const HookSetResult r = ApplyHookSet(sc, 0, LP_HOOKED); // resets the fix state of all tables
+    InterlockedExchange(&g_ctxPassThrough, 0); // last: hooks are in place
+    InterlockedExchange(&g_rearmBlock, 0);
+    g_lean.hookedAtFrame = g_frameCount;
+    g_lean.wantSince = 0;
+    g_lean.lastReason = why;
+    EventPush("[LEAN] off (%s; %u patched, %u foreign)", why, r.changed, r.foreign);
+    if (LoggingActive())
+        Log("[LEAN] off: context hooks installed (reason: %s; %u entries patched, %u foreign left alone)%s", why,
+            r.changed, r.foreign,
+            !r.found ? " - game context table not found" : (!r.ok ? " - VirtualProtect failed" : ""));
+}
+
+// v1.4.7-beta5: menu / OSD text of the context-hook state.
+static const char* LeanStatusText()
+{
+    if (g_perfMode != 0)
+        return "test mode (F7/F8)";
+    const LONG ph = g_leanPhase;
+    if (ph == LP_LEAN)
+        return "lean (native D3D11)";
+    if (ph == LP_DRAIN)
+        return "switching to lean";
+    if (!g_cfg.leanHooks)
+        return "all on (LeanHooks=0)";
+    if (g_lean.latchedHooked)
+        return "on (lean disabled: layout flapping)";
+    if (g_capPending || g_capActive)
+        return "on for F10 capture";
+    if (!LeanHooksNeeded(nullptr))
+        return "fallback active (lean in <1 s)";
+    return "fallback active";
+}
+
+// v1.4.7-beta5: F10 capture start (OnPresent) waits until LeanTick re-installed
+// the hooks and one full frame ran through them; fail-safe after
+// kLeanCapWaitMax frames. Test modes start at once (as before).
+static bool LeanCaptureReady()
+{
+    const LONG f = g_frameCount;
+    if (g_perfMode != 0 || (g_leanPhase == LP_HOOKED && f - g_lean.hookedAtFrame >= 2))
+    {
+        InterlockedExchange(&g_leanCapWaitFrom, -1);
+        return true;
+    }
+    const LONG from = g_leanCapWaitFrom;
+    if (from < 0)
+    {
+        InterlockedExchange(&g_leanCapWaitFrom, f);
+        return false;
+    }
+    if (f - from > kLeanCapWaitMax)
+    {
+        InterlockedExchange(&g_leanCapWaitFrom, -1);
+        return true;
+    }
+    return false;
 }
 
 // =============================================================================
@@ -7258,6 +7747,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(IDXGISwapChain* This, UINT SyncInt
     {
         MemWarnPoll();              // v1.4.6: time-sliced address-space walk + low-memory check
         OverlayBeforePresent(This); // hotkeys; menu/FPS overlay only do work while shown
+        LeanTick(This);             // v1.4.7-beta5: context hooks on/off (no work in steady state)
         LimiterWait();              // FpsLimit (0 = off)
         if (g_tearingActive && SyncInterval == 0 && !RealFullscreen(This))
             Flags |= DXGI_PRESENT_ALLOW_TEARING;
@@ -8317,6 +8807,7 @@ static void MenuTabFix()
     // the per-element matrix correction is only the fallback.
     TrSectionHeader("STATUS");
     TrStatus(g_relayoutOn != 0, "HUD layout: %s", RelayoutStatusText());
+    TrStatus(g_leanPhase == LP_LEAN, "Hooks: %s", LeanStatusText()); // v1.4.7-beta5
     if (g_relayoutOn)
     {
         ImGui::TextDisabled("The game places every HUD element itself again,");
@@ -8534,6 +9025,9 @@ struct PatchFixUi
     bool    shake, cinematic, relayout;
     // [Hooks] of TR.2013.PatchFix.ini: a hook switched off there ignores its setting
     bool    hkShake, hkCinematic, hkFov, hkLimiter, hkRelayout;
+    // v1.4.7-beta5: key present in TR.2013.PatchFix.ini (names may change between
+    // PatchFix versions; a missing key is never written)
+    bool    hasShake, hasCinematic, hasFov, hasCap, hasRelayout;
     float   fov;
     int     cap;
     bool    writeFailed;
@@ -8558,8 +9052,21 @@ static float PfFloat(const wchar_t* sec, const wchar_t* key, float def)
     return v[0] ? static_cast<float>(_wtof(v)) : def;
 }
 
+// v1.4.7-beta5: key exists in TR.2013.PatchFix.ini (sentinel default, an empty value counts as present).
+static bool PfHas(const wchar_t* sec, const wchar_t* key)
+{
+    wchar_t v[8] = {};
+    GetPrivateProfileStringW(sec, key, L"\x01", v, 8, g_pf.ini);
+    return !(v[0] == L'\x01' && v[1] == 0);
+}
+
 [[maybe_unused]] static void PfRead() // not called in menu_preview.exe
 {
+    g_pf.hasShake     = PfHas(L"Camera", L"DisableShake");
+    g_pf.hasCinematic = PfHas(L"Camera", L"ClampCinematicAspect");
+    g_pf.hasFov       = PfHas(L"Camera", L"FovMultiplier");
+    g_pf.hasCap       = PfHas(L"FPS", L"FrameCap");
+    g_pf.hasRelayout  = PfHas(L"UI", L"RelayoutEveryFrame");
     g_pf.relayout  = PfBool(L"UI", L"RelayoutEveryFrame", true);
     g_pf.hkShake     = PfBool(L"Hooks", L"CameraShake", true);
     g_pf.hkCinematic = PfBool(L"Hooks", L"CinematicAspect", true);
@@ -8576,9 +9083,15 @@ static float PfFloat(const wchar_t* sec, const wchar_t* key, float def)
 
 static void PfWrite(const wchar_t* sec, const wchar_t* key, const wchar_t* val)
 {
+    char s8[32], k8[64], v8[64];
+    // v1.4.7-beta5: second safety net - never add a key this PatchFix version does not have.
+    if (!PfHas(sec, key))
+    {
+        Log("[PATCHFIX] [%s] %s missing in ini - not written", ToUtf8(sec, s8, sizeof(s8)), ToUtf8(key, k8, sizeof(k8)));
+        return;
+    }
     const BOOL ok = WritePrivateProfileStringW(sec, key, val, g_pf.ini);
     g_pf.writeFailed = !ok;
-    char s8[32], k8[64], v8[64];
     Log("[PATCHFIX] [%s] %s=%s%s", ToUtf8(sec, s8, sizeof(s8)), ToUtf8(key, k8, sizeof(k8)), ToUtf8(val, v8, sizeof(v8)),
         ok ? "" : " - write FAILED");
 }
@@ -8592,6 +9105,7 @@ static void PfDetect()
         g_pf.mod = GetModuleHandleW(nullptr);
         g_pf.relayout = true;
         g_pf.hkShake = g_pf.hkCinematic = g_pf.hkFov = g_pf.hkLimiter = g_pf.hkRelayout = true;
+        g_pf.hasShake = g_pf.hasCinematic = g_pf.hasFov = g_pf.hasCap = g_pf.hasRelayout = true; // v1.4.7-beta5
         g_pf.shake = true;
         g_pf.cinematic = true;
         g_pf.fov = 1.15f;
@@ -8726,18 +9240,18 @@ static void MenuTabPatchFix(float s)
     ImGui::TextDisabled("Changes are saved to its ini and apply at once.");
     ImGui::Spacing();
     TrSectionHeader("CAMERA");
-    ImGui::BeginDisabled(!g_pf.hkShake);
+    ImGui::BeginDisabled(!g_pf.hkShake || !g_pf.hasShake); // v1.4.7-beta5: also when the key is missing
     if (ImGui::Checkbox("Disable camera shake", &g_pf.shake))
         PfWrite(L"Camera", L"DisableShake", g_pf.shake ? L"true" : L"false");
     ImGui::SetItemTooltip("Removes the gameplay camera shake. Cutscenes keep theirs.");
     ImGui::EndDisabled();
-    ImGui::BeginDisabled(!g_pf.hkCinematic);
+    ImGui::BeginDisabled(!g_pf.hkCinematic || !g_pf.hasCinematic);
     if (ImGui::Checkbox("Ultrawide cutscenes (Hor+)", &g_pf.cinematic))
         PfWrite(L"Camera", L"ClampCinematicAspect", g_pf.cinematic ? L"true" : L"false");
     ImGui::SetItemTooltip("Keeps in-engine cutscenes uncropped on displays wider than 16:9.");
     ImGui::EndDisabled();
     ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
-    ImGui::BeginDisabled(!g_pf.hkFov);
+    ImGui::BeginDisabled(!g_pf.hkFov || !g_pf.hasFov);
     ImGui::SliderFloat("Field of view", &g_pf.fov, 0.8f, 1.5f, "%.2fx");
     if (ImGui::IsItemDeactivatedAfterEdit())
     {
@@ -8748,7 +9262,7 @@ static void MenuTabPatchFix(float s)
     ImGui::EndDisabled();
     ImGui::Spacing();
     TrSectionHeader("FRAME CAP");
-    ImGui::BeginDisabled(!g_pf.hkLimiter);
+    ImGui::BeginDisabled(!g_pf.hkLimiter || !g_pf.hasCap);
     ImGui::SliderInt("PatchFix cap", &g_pf.cap, 0, 240, g_pf.cap == 0 ? "off" : "%d FPS");
     if (ImGui::IsItemDeactivatedAfterEdit())
     {
@@ -8764,17 +9278,25 @@ static void MenuTabPatchFix(float s)
         ImGui::TextColored(MenuWarnColor(), "Two frame limiters are active - use only one.");
     ImGui::Spacing();
     TrSectionHeader("HUD");
-    ImGui::BeginDisabled(!g_pf.hkRelayout);
+    ImGui::BeginDisabled(!g_pf.hkRelayout || !g_pf.hasRelayout);
     if (ImGui::Checkbox("Per-frame HUD layout (PatchFix)", &g_pf.relayout))
         PfWrite(L"UI", L"RelayoutEveryFrame", g_pf.relayout ? L"true" : L"false");
-    ImGui::SetItemTooltip("The same fix as the HUD tab. HUD Fix+ leaves it to PatchFix\n"
-                          "while PatchFix is installed.");
+    ImGui::SetItemTooltip("PatchFix's own setting. HUD Fix+ never touches the layout\n"
+                          "byte while PatchFix is loaded. Off = HUD Fix+ uses its\n"
+                          "per-element correction instead (if the HUD fix is on).");
     ImGui::EndDisabled();
     if (!g_pf.hkShake || !g_pf.hkCinematic || !g_pf.hkFov || !g_pf.hkLimiter || !g_pf.hkRelayout)
     {
         ImGui::Spacing();
         ImGui::TextDisabled("Greyed out: switched off under [Hooks] in");
         ImGui::TextDisabled("TR.2013.PatchFix.ini (applies after a game restart).");
+    }
+    if (!g_pf.hasShake || !g_pf.hasCinematic || !g_pf.hasFov || !g_pf.hasCap || !g_pf.hasRelayout)
+    {
+        // v1.4.7-beta5: key names may differ in other PatchFix versions
+        ImGui::Spacing();
+        ImGui::TextDisabled("Greyed out: setting not found in TR.2013.PatchFix.ini");
+        ImGui::TextDisabled("(other PatchFix version - see its release notes).");
     }
     if (g_pf.writeFailed)
         ImGui::TextColored(MenuWarnColor(), "Could not write TR.2013.PatchFix.ini.");
@@ -8792,6 +9314,7 @@ static void MenuTabInfo()
     ImGui::Text("Loaded as: %s", g_asiMode ? "ASI plugin" : "d3d11.dll");
     ImGui::Text("Resolution %ux%u", g_ov.bbW, g_ov.bbH);
     TrStatus(g_relayoutOn != 0, "HUD layout: %s", RelayoutStatusText());
+    TrStatus(g_leanPhase == LP_LEAN, "Hooks: %s", LeanStatusText()); // v1.4.7-beta5
     MemStatNoteMenu();
     if (g_memStat.valid)
     {
@@ -8818,7 +9341,9 @@ static void MenuTabInfo()
                         static_cast<LONG>(g_scratchGuardHits));
     ImGui::TextDisabled("Re-arms Map/Unmap/Upd: %ld/%ld/%ld", static_cast<LONG>(g_rearmCount[VT_Map]),
                         static_cast<LONG>(g_rearmCount[VT_Unmap]), static_cast<LONG>(g_rearmCount[VT_UpdateSubresource]));
-    if (g_gateMenuNow)
+    if (g_leanPhase != LP_HOOKED)
+        ImGui::Text("Context: n/a (hooks off)"); // v1.4.7-beta5: no menu gate in lean
+    else if (g_gateMenuNow)
         ImGui::Text("Context: MENU (G%c)", g_gateReasonNow ? g_gateReasonNow : '?');
     else
         ImGui::Text("Context: GAMEPLAY");
@@ -8982,12 +9507,24 @@ static bool OverlayBuildMenu()
 // v1.4.3 automatic hook benchmark (BenchHotkey): runs every test mode for
 // kBenchSettleSec + kBenchMeasureSec, then writes tr_hud_fix_perf.txt next to
 // the ini and shows the table in the FPS overlay. Render thread only.
-static const LONG   kBenchSeq[]      = { 0, 2, 6, 0, 2 };
+// v1.4.7-beta5: each step = (perf mode, forced layout byte -1 none / 0 off /
+// 1 on). Step A lets the lean controller decide (lean entry needs 1 s, inside
+// the settle time).
+struct BenchStep { LONG perf; LONG relayout; const char* label; };
+static const BenchStep kBenchSeq[] = {
+    { 0, -1, "A normal (auto/lean)" },
+    { 11, 0, "B fallback: layout off, hooks on" },
+    { 2,  0, "C vanilla: layout off, hooks off" },
+    { 2,  1, "D layout only: layout on, hooks off" },
+    { 11, 1, "E beta4: layout on, hooks on" },
+    { 0, -1, "A normal again (drift)" } };
 static const UINT   kBenchSteps      = static_cast<UINT>(sizeof(kBenchSeq) / sizeof(kBenchSeq[0]));
 static const double kBenchSettleSec  = 2.0;
 static const double kBenchMeasureSec = 6.0;
 static const UINT   kBenchMaxFrames  = 4096;
-struct BenchResult { LONG mode; float fps, ms, low1; UINT frames; };
+// v1.4.7-beta5: label, relayoutOn (actual byte), phase, ownEntries (n/kHookCount
+// of our hooks in the game table at the end of the step), relayoutWanted.
+struct BenchResult { LONG mode; float fps, ms, low1; UINT frames; const char* label; LONG relayoutWanted, relayoutOn, phase; UINT ownEntries; };
 static int         g_benchStep = -1;     // -1 = idle
 static LONGLONG    g_benchStepStart = 0;
 static LONGLONG    g_benchLastQpc = 0;
@@ -8996,7 +9533,7 @@ static UINT        g_benchN = 0;
 static BenchResult g_benchRes[kBenchSteps] = {};
 static UINT        g_benchResCount = 0;
 static bool        g_benchKeyWasDown = false;
-static float       g_benchCalls[PG_COUNT] = {}; // calls/frame snapshot from the first "Normal" step
+static float       g_benchCalls[PG_COUNT] = {}; // calls/frame snapshot (v1.4.7-beta5: first all-hooks step)
 static float       g_benchCallsMap[3] = {};
 static float       g_benchHits[3] = {}; // CB-shadow map hits, shadow copies, redirected maps per frame (Normal)
 static LONG        g_benchHudSet = 0;
@@ -9036,18 +9573,20 @@ static void OverlayBuildFpsOsd()
             const LONG m = g_perfMode;
             char label[64];
             PerfModeLabel(m, label, sizeof(label));
-            ImGui::Text("%s | fix %s", label, (m == 0 && g_fixRuntime) ? "ON" : "OFF");
+            // v1.4.7-beta5: fix active in 0 and 11; context-hook state (lean / fallback)
+            ImGui::Text("%s | fix %s | hooks: %s", label,
+                        (g_fixRuntime && (m == 0 || m == kPerfAllHooks)) ? "ON" : "OFF", LeanStatusText());
             if (g_benchStep >= 0)
-                ImGui::Text("BENCHMARK step %d/%u - stand still! (F8 = abort)", g_benchStep + 1, kBenchSteps);
+                ImGui::Text("BENCHMARK step %d/%u (%s) - stand still! (F8 = abort)", g_benchStep + 1, kBenchSteps,
+                            kBenchSeq[g_benchStep].label);
             else if (g_benchDone)
             {
                 ImGui::Text("Benchmark done -> tr_hud_fix_perf.txt (F8 = again)");
                 for (UINT i = 0; i < g_benchResCount; ++i)
                 {
-                    char bl[64];
-                    PerfModeLabel(g_benchRes[i].mode, bl, sizeof(bl));
-                    ImGui::Text("%-30s %5.1f FPS  1%% %5.1f", bl, static_cast<double>(g_benchRes[i].fps),
-                                static_cast<double>(g_benchRes[i].low1));
+                    ImGui::Text("%-36s %5.1f FPS  1%% %5.1f  own hooks %u/%u",
+                                g_benchRes[i].label ? g_benchRes[i].label : "?", static_cast<double>(g_benchRes[i].fps),
+                                static_cast<double>(g_benchRes[i].low1), g_benchRes[i].ownEntries, kHookCount);
                 }
             }
             ImGui::Text("calls/frame: draw %.0f cb %.0f sh %.0f ia %.0f map %.0f rs %.0f",
@@ -9100,14 +9639,19 @@ static void BenchWriteFile()
     GetLocalTime(&st);
     fprintf(f, "==== TR2013 HUD Fix+ v%s hook benchmark %04u-%02u-%02u %02u:%02u:%02u ====\r\n", kVersion, st.wYear,
             st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-    fprintf(f, "calls/frame (Normal): draw %.0f cb %.0f shader %.0f ia %.0f map %.0f rs %.0f\r\n",
+    // v1.4.7-beta5: lean / layout context of the run
+    fprintf(f, "LeanHooks=%d, HUD layout: %s, PatchFix: %s, flap latch: %s\r\n", g_cfg.leanHooks ? 1 : 0,
+            RelayoutStatusText(), g_relayoutPatchFix ? "loaded (gate left to PatchFix)" : "not loaded",
+            g_lean.latchedHooked ? "SET (hooks stay on)" : "no");
+    fprintf(f, "calls/frame (all hooks, step B): draw %.0f cb %.0f shader %.0f ia %.0f map %.0f rs %.0f\r\n",
             static_cast<double>(g_benchCalls[PG_DRAW]), static_cast<double>(g_benchCalls[PG_CB]),
             static_cast<double>(g_benchCalls[PG_SHADER]), static_cast<double>(g_benchCalls[PG_IA]),
             static_cast<double>(g_benchCalls[PG_MAP]), static_cast<double>(g_benchCalls[PG_RS]));
-    fprintf(f, "per frame (Normal): HUD-CB map hits %.0f, shadow copies %.0f, redirected %.0f, HUD buffer set %ld entries\r\n",
+    fprintf(f, "per frame (all hooks, step B): HUD-CB map hits %.0f, shadow copies %.0f, redirected %.0f, HUD buffer set "
+               "%ld entries\r\n",
             static_cast<double>(g_benchHits[0]), static_cast<double>(g_benchHits[1]),
             static_cast<double>(g_benchHits[2]), g_benchHudSet);
-    fprintf(f, "calls/frame (Normal): Map %.0f Unmap %.0f UpdateSubresource %.0f\r\n",
+    fprintf(f, "calls/frame (all hooks, step B): Map %.0f Unmap %.0f UpdateSubresource %.0f\r\n",
             static_cast<double>(g_benchCallsMap[0]), static_cast<double>(g_benchCallsMap[1]),
             static_cast<double>(g_benchCallsMap[2]));
     fprintf(f, "map safety (session): stale map drops %ld, scratch guard hits %ld, re-arms Map %ld Unmap %ld "
@@ -9118,7 +9662,9 @@ static void BenchWriteFile()
     for (UINT i = 0; i < g_perfTraceCount; ++i)
     {
         const PerfTrace& tr = g_perfTrace[i];
-        fprintf(f, "switch %ld->%ld vtbl=%p", tr.from, tr.to, tr.vtbl);
+        static const char* const kPh[3] = { "hooked", "drain", "lean" };
+        fprintf(f, "switch %ld->%ld (%s) vtbl=%p", tr.from, tr.to,
+                (tr.phase >= LP_HOOKED && tr.phase <= LP_LEAN) ? kPh[tr.phase] : "?", tr.vtbl);
         static const char* const kN[3] = { "Map", "Unmap", "UpdSub" };
         for (UINT j = 0; j < 3; ++j)
         {
@@ -9139,22 +9685,53 @@ static void BenchWriteFile()
         }
         fprintf(f, "\r\n");
     }
+    // v1.4.7-beta5: step table with layout state and own hooks in the game table
+    static const char* const kPhase[3] = { "hooked", "drain", "lean" };
     for (UINT i = 0; i < g_benchResCount; ++i)
     {
-        char label[64];
-        PerfModeLabel(g_benchRes[i].mode, label, sizeof(label));
-        fprintf(f, "%-34s %6.1f FPS  %6.2f ms  1%%low %6.1f  (%u frames)\r\n", label,
-                static_cast<double>(g_benchRes[i].fps), static_cast<double>(g_benchRes[i].ms),
-                static_cast<double>(g_benchRes[i].low1), g_benchRes[i].frames);
+        const BenchResult& br = g_benchRes[i];
+        const bool layoutMismatch = br.relayoutWanted >= 0 && (br.relayoutWanted != 0) != (br.relayoutOn != 0);
+        fprintf(f, "%-38s %6.1f FPS  %6.2f ms  1%%low %6.1f  (%u frames)  layout %s, own hooks %u/%u, %s%s%s%s\r\n",
+                br.label ? br.label : "?", static_cast<double>(br.fps), static_cast<double>(br.ms),
+                static_cast<double>(br.low1), br.frames, br.relayoutOn ? "on" : "off", br.ownEntries, kHookCount,
+                (br.phase >= LP_HOOKED && br.phase <= LP_LEAN) ? kPhase[br.phase] : "?",
+                layoutMismatch ? " (layout not switchable: " : "", layoutMismatch ? RelayoutStatusText() : "",
+                layoutMismatch ? ")" : "");
+    }
+    // Differences (frame time; positive = slower). Index = step: A0 B1 C2 D3 E4 A5.
+    struct BenchDiff { UINT a, b; const char* name; };
+    static const BenchDiff kDiffs[] = {
+        { 3, 2, "layout cost (D vs C)" },
+        { 1, 2, "fallback hooks cost (B vs C)" },
+        { 0, 3, "lean residual (A vs D)" },
+        { 5, 3, "lean residual, repeat (A2 vs D)" },
+        { 4, 3, "hooks while layout on, beta4 (E vs D)" } };
+    for (UINT i = 0; i < sizeof(kDiffs) / sizeof(kDiffs[0]); ++i)
+    {
+        const BenchDiff& d = kDiffs[i];
+        if (d.a >= g_benchResCount || d.b >= g_benchResCount)
+            continue;
+        const BenchResult& x = g_benchRes[d.a];
+        const BenchResult& y = g_benchRes[d.b];
+        const double pct = y.ms > 0.0f ? 100.0 * (static_cast<double>(x.ms) - y.ms) / y.ms : 0.0;
+        fprintf(f, "%-40s %+7.3f ms/frame (%+6.2f %%)  %+7.1f FPS\r\n", d.name,
+                static_cast<double>(x.ms) - static_cast<double>(y.ms), pct,
+                static_cast<double>(x.fps) - static_cast<double>(y.fps));
     }
     fprintf(f, "\r\n");
     fclose(f);
 }
 
-static void BenchFinishStep()
+static void BenchFinishStep(IDXGISwapChain* sc)
 {
     BenchResult r = {};
-    r.mode = kBenchSeq[g_benchStep];
+    const BenchStep& step = kBenchSeq[g_benchStep];
+    r.mode = step.perf;
+    r.label = step.label;
+    r.relayoutWanted = step.relayout;
+    r.relayoutOn = g_relayoutOn;
+    r.phase = g_leanPhase;
+    r.ownEntries = LeanOwnEntries(sc); // v1.4.7-beta5: read-only, AddRef/Release balanced
     r.frames = g_benchN;
     if (g_benchN > 0)
     {
@@ -9168,7 +9745,12 @@ static void BenchFinishStep()
         r.fps = r.ms > 0.0f ? 1000.0f / r.ms : 0.0f;
         r.low1 = g_benchFt[idx] > 0.0f ? 1000.0f / g_benchFt[idx] : 0.0f;
     }
-    if (r.mode == 0 && g_benchResCount == 0)
+    // v1.4.7-beta5: calls/frame snapshot from the first all-hooks step (step A
+    // may run lean, where the hook counters stay at 0).
+    bool snapTaken = false;
+    for (UINT i = 0; i < g_benchResCount; ++i)
+        snapTaken = snapTaken || g_benchRes[i].mode == kPerfAllHooks;
+    if (r.mode == kPerfAllHooks && !snapTaken)
     {
         memcpy(g_benchCalls, g_callPerFrame, sizeof(g_benchCalls));
         memcpy(g_benchCallsMap, g_callPerFrameMap, sizeof(g_benchCallsMap));
@@ -9186,8 +9768,10 @@ static void BenchStartStep(IDXGISwapChain* sc, int step)
     g_benchStep = step;
     g_benchN = 0;
     g_benchStepStart = QpcNow();
-    if (g_perfMode != kBenchSeq[step])
-        PerfModeApply(sc, kBenchSeq[step]);
+    const BenchStep& s = kBenchSeq[step];
+    InterlockedExchange(&g_relayoutForce, s.relayout); // v1.4.7-beta5: applied by RelayoutSync (50 ms)
+    if (g_perfMode != s.perf)
+        PerfModeApply(sc, s.perf);
 }
 
 // v1.4.6: overlay/perf hotkeys are sampled every 50 ms (not every Present).
@@ -9223,6 +9807,7 @@ static void BenchTick(IDXGISwapChain* sc, bool suppressed, bool pollKeys, bool t
             else
             {
                 g_benchStep = -1; // abort
+                InterlockedExchange(&g_relayoutForce, -1); // v1.4.7-beta5: layout back to the user's setting
                 PerfModeApply(sc, 0);
                 Log("[PERF] benchmark aborted");
             }
@@ -9239,7 +9824,7 @@ static void BenchTick(IDXGISwapChain* sc, bool suppressed, bool pollKeys, bool t
     g_benchLastQpc = now;
     if (inStep < kBenchSettleSec + kBenchMeasureSec)
         return;
-    BenchFinishStep();
+    BenchFinishStep(sc);
     if (g_benchStep + 1 < static_cast<int>(kBenchSteps))
     {
         BenchStartStep(sc, g_benchStep + 1);
@@ -9247,6 +9832,7 @@ static void BenchTick(IDXGISwapChain* sc, bool suppressed, bool pollKeys, bool t
     }
     g_benchStep = -1;
     g_benchDone = true;
+    InterlockedExchange(&g_relayoutForce, -1); // v1.4.7-beta5
     if (g_perfMode != 0)
         PerfModeApply(sc, 0);
     BenchWriteFile();
@@ -9961,7 +10547,7 @@ static DWORD WINAPI AsiFallbackWorker(LPVOID)
     {
         Log("[ASI] fallback: dummy %s device %p FL=0x%X created", driver, static_cast<void*>(dev),
             static_cast<unsigned>(fl));
-        InstallContextHooks(ctx, "ASI fallback dummy device");
+        InstallContextHooks(ctx, "ASI fallback dummy device", false); // v1.4.7-beta5: always patched
     }
     else
     {
@@ -10075,6 +10661,8 @@ static void WriteHeader()
         static_cast<double>(g_cfg.menuLargeScale), g_cfg.menuHoldFrames);
     Log("  [Fix] RelayoutEveryFrame=%d (per-frame HUD layout as in build 743; the matrix rules below are only "
         "the fallback)", g_cfg.relayoutEveryFrame ? 1 : 0);
+    Log("  [Fix] LeanHooks=%d (context hooks off while the per-frame layout is active)",
+        g_cfg.leanHooks ? 1 : 0); // v1.4.7-beta5
     Log("  [Fix] FixPrompt=%d PromptLayerW=%.1f PromptShift=(%.5f,%.5f) HudLayerW=%.1f", g_cfg.fixPrompt ? 1 : 0,
         static_cast<double>(g_cfg.promptLayerW), static_cast<double>(g_cfg.promptShiftX),
         static_cast<double>(g_cfg.promptShiftY), static_cast<double>(g_cfg.hudLayerW));

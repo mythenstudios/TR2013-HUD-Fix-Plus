@@ -5,7 +5,14 @@ rem
 rem  Usage:  build.bat           build build\d3d11.dll
 rem          build.bat deploy    build, then copy d3d11.dll + tr_hud_fix.ini into
 rem                              the game folder (env TR_GAME_DIR or build.local.cmd)
-rem          build.bat release   build, then assemble release\ + zip (logging off)
+rem          build.bat release   build, then assemble two zips, files at the zip
+rem                              root (mod managers), end-user ini (logging off):
+rem                              release\TR2013_HUD_Fix_Plus_v<ver>_Standard.zip
+rem                                (d3d11.dll proxy)
+rem                              release\TR2013_HUD_Fix_Plus_v<ver>_ASI.zip
+rem                                (TR_HUD_Fix.asi + Ultimate ASI Loader as
+rem                                wininet.dll, SHA-256 verified)
+rem                              plus release\SHA256SUMS.txt
 rem          build.bat preview   dev tool only: build\menu_preview.exe (offline
 rem                              render of the in-game menu to BMP frames)
 rem
@@ -133,26 +140,94 @@ echo [OK] Deployed d3d11.dll and tr_hud_fix.ini to "%GAME_DIR%"
 goto :done
 
 rem ---------------------------------------------------------------------------
-rem  4. Release package (release\TR2013_HUD_Fix_Plus\ +
-rem     release\TR2013_HUD_Fix_Plus_v<ver>.zip)
+rem  4. Release packages: two zips with the files at the zip ROOT (no
+rem     subfolder), so mod managers (Vortex) install them into the game folder.
+rem       release\TR2013_HUD_Fix_Plus_v<ver>_Standard.zip  (d3d11.dll proxy)
+rem       release\TR2013_HUD_Fix_Plus_v<ver>_ASI.zip       (TR_HUD_Fix.asi +
+rem                                       Ultimate ASI Loader as wininet.dll)
+rem     Staging: release\Standard\ and release\ASI\; checksums of both zips in
+rem     release\SHA256SUMS.txt ("<hash>  <filename>").
 rem ---------------------------------------------------------------------------
 :release
-set "REL=release\TR2013_HUD_Fix_Plus"
+rem Started from PowerShell 7 (pwsh), PSModulePath points to its modules and
+rem Windows PowerShell 5.1 below can no longer load Get-FileHash. Clear it so
+rem powershell.exe uses its own default module path (local to this script).
+set "PSModulePath="
+rem Bundled Ultimate ASI Loader (ASI package only): official x86 build from
+rem github.com/ThirteenAG/Ultimate-ASI-Loader, release v10.1.2, asset
+rem Ultimate-ASI-Loader-NoPDB.zip, dinput8.dll renamed to wininet.dll and stored
+rem as tools\ual\wininet.dll. The SHA-256 pins exactly that file - when the
+rem loader is updated, change UAL_VERSION and UAL_SHA256 together.
+set "UAL_VERSION=10.1.2"
+set "UAL_SHA256=9b6aa2a6f651b1ebd73996ecfb0d05f707cafca4cc92902035779b53999bd03a"
+set "UAL_DLL=tools\ual\wininet.dll"
+set "REL_STD=release\Standard"
+set "REL_ASI=release\ASI"
+
 if exist "release" rmdir /s /q "release"
-mkdir "%REL%\licenses" || goto :release_failed
-copy /y "build\d3d11.dll" "%REL%\d3d11.dll" >nul || goto :release_failed
-copy /y "README.txt" "%REL%\README.txt" >nul || goto :release_failed
-copy /y "LICENSE" "%REL%\licenses\TR_HUD_Fix_LICENSE.txt" >nul || goto :release_failed
-copy /y "third_party\imgui\LICENSE.txt" "%REL%\licenses\DearImGui_LICENSE.txt" >nul || goto :release_failed
-copy /y "third_party\patchfix\LICENSE.txt" "%REL%\licenses\PatchFix_LICENSE.txt" >nul || goto :release_failed
-rem End-user ini: analysis logging off (also disables the F10 capture).
-powershell -NoProfile -Command "$t=[IO.File]::ReadAllText('tr_hud_fix.ini') -replace '(?m)^EnableLogging=1','EnableLogging=0'; [IO.File]::WriteAllText('%REL%\tr_hud_fix.ini',$t,[Text.Encoding]::ASCII)" || goto :release_failed
-findstr /r /c:"^EnableLogging=0" "%REL%\tr_hud_fix.ini" >nul || goto :release_failed
+if exist "release" (
+    echo [ERROR] Could not remove the old release folder ^(file in use?^).
+    goto :release_failed
+)
+
+set "VER="
 for /f tokens^=2^ delims^=^" %%v in ('findstr /c:"kVersion =" src\dllmain.cpp') do set "VER=%%v"
-rem tar.exe (Windows 10+) writes zip entries with "/" separators, so the zip
-rem also extracts correctly on Linux / Steam Deck (Compress-Archive may use "\").
-"%SystemRoot%\System32\tar.exe" -a -c -f "release\TR2013_HUD_Fix_Plus_v%VER%.zip" -C release TR2013_HUD_Fix_Plus || goto :release_failed
-echo [OK] Release: %REL%\  and  release\TR2013_HUD_Fix_Plus_v%VER%.zip
+if not defined VER (
+    echo [ERROR] kVersion not found in src\dllmain.cpp
+    goto :release_failed
+)
+set "ZIP_STD=release\TR2013_HUD_Fix_Plus_v%VER%_Standard.zip"
+set "ZIP_ASI=release\TR2013_HUD_Fix_Plus_v%VER%_ASI.zip"
+
+rem Verify the bundled loader before anything is packaged.
+if not exist "%UAL_DLL%" (
+    echo [ERROR] %UAL_DLL% not found - expected Ultimate ASI Loader v%UAL_VERSION% x86
+    echo         ^(Ultimate-ASI-Loader-NoPDB.zip, dinput8.dll renamed to wininet.dll^).
+    goto :release_failed
+)
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $h=(Get-FileHash -Algorithm SHA256 -LiteralPath '%UAL_DLL%').Hash.ToLower(); if ($h -eq '%UAL_SHA256%') { Write-Host '[OK] %UAL_DLL%: Ultimate ASI Loader v%UAL_VERSION%, SHA-256 verified'; exit 0 }; Write-Host '[ERROR] %UAL_DLL%: SHA-256 mismatch, not the official Ultimate ASI Loader v%UAL_VERSION% x86 NoPDB build'; Write-Host '        expected %UAL_SHA256%'; Write-Host ('        actual   ' + $h); exit 1"
+if errorlevel 1 goto :release_failed
+
+mkdir "%REL_STD%\licenses" || goto :release_failed
+mkdir "%REL_ASI%\licenses" || goto :release_failed
+
+rem Standard package: d3d11.dll proxy.
+copy /y "build\d3d11.dll" "%REL_STD%\d3d11.dll" >nul || goto :release_failed
+copy /y "README.txt" "%REL_STD%\README.txt" >nul || goto :release_failed
+copy /y "LICENSE" "%REL_STD%\licenses\TR_HUD_Fix_LICENSE.txt" >nul || goto :release_failed
+copy /y "third_party\imgui\LICENSE.txt" "%REL_STD%\licenses\DearImGui_LICENSE.txt" >nul || goto :release_failed
+copy /y "third_party\patchfix\LICENSE.txt" "%REL_STD%\licenses\PatchFix_LICENSE.txt" >nul || goto :release_failed
+
+rem ASI package: the same binary as TR_HUD_Fix.asi + Ultimate ASI Loader.
+copy /y "build\d3d11.dll" "%REL_ASI%\TR_HUD_Fix.asi" >nul || goto :release_failed
+copy /y "%UAL_DLL%" "%REL_ASI%\wininet.dll" >nul || goto :release_failed
+copy /y "README.txt" "%REL_ASI%\README.txt" >nul || goto :release_failed
+copy /y "LICENSE" "%REL_ASI%\licenses\TR_HUD_Fix_LICENSE.txt" >nul || goto :release_failed
+copy /y "third_party\imgui\LICENSE.txt" "%REL_ASI%\licenses\DearImGui_LICENSE.txt" >nul || goto :release_failed
+copy /y "third_party\patchfix\LICENSE.txt" "%REL_ASI%\licenses\PatchFix_LICENSE.txt" >nul || goto :release_failed
+copy /y "third_party\ual\LICENSE.txt" "%REL_ASI%\licenses\UltimateASILoader_LICENSE.txt" >nul || goto :release_failed
+
+rem End-user ini (written once, copied into both packages): EnableLogging is
+rem forced to 0 whatever the source says (also disables the F10 capture), and
+rem the developer hotkeys BenchHotkey / PerfTestHotkey must not be set to a
+rem non-zero value. Processed as raw bytes via Latin-1 (1:1 byte mapping), so
+rem the source encoding is preserved byte for byte; tr_hud_fix.ini is pure
+rem ASCII, so the result is plain ASCII as before.
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $e=[Text.Encoding]::GetEncoding(28591); $t=$e.GetString([IO.File]::ReadAllBytes('tr_hud_fix.ini')) -replace '(?m)^EnableLogging=\d+','EnableLogging=0'; $bad=@([regex]::Matches($t,'(?mi)^[ \t]*(BenchHotkey|PerfTestHotkey)[ \t]*=[ \t]*([^\r\n]*)') | Where-Object { $_.Groups[2].Value.Trim() -notmatch '^(0+|0x0+)?$' }); if ($bad.Count -gt 0) { foreach ($m in $bad) { Write-Host ('[ERROR] tr_hud_fix.ini sets the developer key ' + $m.Groups[1].Value + '=' + $m.Groups[2].Value.Trim() + ' (comment it out or set 0)') }; exit 1 }; [IO.File]::WriteAllBytes('%REL_STD%\tr_hud_fix.ini',$e.GetBytes($t))" || goto :release_failed
+findstr /r /c:"^EnableLogging=0" "%REL_STD%\tr_hud_fix.ini" >nul || goto :release_failed
+copy /y "%REL_STD%\tr_hud_fix.ini" "%REL_ASI%\tr_hud_fix.ini" >nul || goto :release_failed
+
+rem tar.exe (Windows 10+) writes zip entries with "/" separators, so the zips
+rem also extract correctly on Linux / Steam Deck (Compress-Archive may use "\").
+rem -C enters the staging folder and the files are listed explicitly, so the
+rem entries sit at the zip root (no "./" prefix, no subfolder).
+"%SystemRoot%\System32\tar.exe" -a -c -f "%ZIP_STD%" -C "%REL_STD%" d3d11.dll tr_hud_fix.ini README.txt licenses || goto :release_failed
+"%SystemRoot%\System32\tar.exe" -a -c -f "%ZIP_ASI%" -C "%REL_ASI%" TR_HUD_Fix.asi wininet.dll tr_hud_fix.ini README.txt licenses || goto :release_failed
+
+echo.
+echo [OK] Release packages (SHA-256 for the release notes):
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $l=@(); foreach ($f in @('%ZIP_STD%','%ZIP_ASI%')) { $h=(Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLower(); $l+=($h + '  ' + [IO.Path]::GetFileName($f)); Write-Host ('     ' + $f); Write-Host ('       SHA-256 ' + $h) }; [IO.File]::WriteAllText('release\SHA256SUMS.txt', ($l -join [char]10) + [char]10, [Text.Encoding]::ASCII)" || goto :release_failed
+echo [OK] Checksums written to release\SHA256SUMS.txt
 goto :done
 
 rem ---------------------------------------------------------------------------

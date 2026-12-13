@@ -459,6 +459,7 @@ int wmain(int argc, wchar_t** argv)
     g_cfg.benchHotkey    = 0;
     g_relayoutState = 1;          // v1.4.7-beta4 showcase: per-frame HUD layout active
     g_relayoutOn    = 1;
+    g_leanPhase     = LP_LEAN;    // v1.4.7-beta5 showcase: lean (context hooks off)
     g_fixInfra   = g_cfg.enableFix != 0 || g_cfg.menuHotkey != 0;
     g_rearmOn    = g_cfg.rearmDrawHooks != 0 && g_fixInfra;
     g_fixRuntime = g_cfg.enableFix ? 1 : 0;
