@@ -58,23 +58,30 @@ Download from [GitHub Releases](https://github.com/mythenstudios/TR2013-HUD-Fix-
 - Steam: right-click the game > Manage > Browse local files.
 - Epic: Library > ... > Manage > Installation folder.
 
-### Option A: Standard (recommended)
+Which one?
 
-`TR2013_HUD_Fix_Plus_v1.4.7_Standard.zip`: `d3d11.dll`, `tr_hud_fix.ini`, `README.txt`, licenses. For most users, no loader needed.
+- **Only the HUD fix:** Option A.
+- **HUD fix plus further quality-of-life fixes** (camera shake, field of view, ultrawide cutscenes, frame cap): Option B together with [PatchFix](#using-patchfix-together-with-hud-fix) by PlayDay - recommended for this setup.
+
+### Option A: Standard (HUD fix only)
+
+`TR2013_HUD_Fix_Plus_v1.4.7_Standard.zip`: `d3d11.dll`, `tr_hud_fix.ini`, `README.txt`, licenses. No loader needed.
 
 1. Extract the zip into the folder with `TombRaider.exe`.
 2. Start the game. The fix is active right away, all corrections are on by default.
 3. **INSERT** opens the optional settings menu; **F9** turns the fix off and on for comparison.
 
-### Option B: ASI
+### Option B: ASI (recommended with PatchFix)
 
-`TR2013_HUD_Fix_Plus_v1.4.7_ASI.zip`: `TR_HUD_Fix.asi`, `wininet.dll`, `tr_hud_fix.ini`, `README.txt`, licenses. For users who also use other `.asi` plugins such as PatchFix, or whose `d3d11.dll` slot is already taken (for example DXVK or ReShade installed as `d3d11.dll`).
+`TR2013_HUD_Fix_Plus_v1.4.7_ASI.zip`: `TR_HUD_Fix.asi`, `wininet.dll`, `tr_hud_fix.ini`, `README.txt`, licenses. For users who want further quality-of-life fixes with [PatchFix](#using-patchfix-together-with-hud-fix) or other `.asi` plugins, or whose `d3d11.dll` slot is already taken (for example DXVK or ReShade installed as `d3d11.dll`).
 
 1. Extract the zip into the folder with `TombRaider.exe`.
-2. Start the game.
-3. **INSERT** opens the optional settings menu.
+2. Optional: add PatchFix, see [Using PatchFix together with HUD Fix+](#using-patchfix-together-with-hud-fix).
+3. Start the game. **INSERT** opens the optional settings menu; with PatchFix installed, its PATCHFIX tab controls PatchFix's settings.
 
-`wininet.dll` is [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) by ThirteenAG (MIT), the unmodified official v10.1.2 x86 build. It must be named `wininet.dll` for this game, because Windows applies built-in compatibility fixes to `TombRaider.exe` that load `version.dll`, `winmm.dll` and `dinput8.dll` from System32 first, so a loader with those names never starts. If another mod already ships a `wininet.dll` or an ASI loader, keep only one loader.
+**Already using Ultimate ASI Loader** (for example for PatchFix)? Copy only `TR_HUD_Fix.asi` and `tr_hud_fix.ini` from the zip and keep your existing loader. Do not replace a `wininet.dll` that belongs to another mod.
+
+`wininet.dll` is [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) by ThirteenAG (MIT), the unmodified official v10.1.2 x86 build. It must be named `wininet.dll` for this game, because Windows applies built-in compatibility fixes to `TombRaider.exe` that load `version.dll`, `winmm.dll` and `dinput8.dll` from System32 first, so a loader with those names never starts.
 
 The INFO tab of the menu shows how the fix was loaded.
 
@@ -106,7 +113,7 @@ See [README.txt](README.txt) for details (English and German).
 
 [PatchFix](https://github.com/playday3008/PatchFix) by PlayDay is a separate open-source plugin that adds camera shake removal, field of view, ultrawide (Hor+) cutscenes and a frame cap.
 
-1. Install HUD Fix+ as Option B (or Option A plus the loader as `wininet.dll`).
+1. Install HUD Fix+ as Option B (recommended; it already contains the loader as `wininet.dll`).
 2. Put `TR.2013.PatchFix.asi` and `TR.2013.PatchFix.ini` from the tested release next to `TombRaider.exe`.
 3. Start the game. HUD Fix+ then never writes the HUD layout byte itself; PatchFix's own `[UI] RelayoutEveryFrame` setting decides (if it is off, HUD Fix+ uses its fallback correction). The PATCHFIX tab in the HUD Fix+ menu controls PatchFix's settings.
 
